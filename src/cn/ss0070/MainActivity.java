@@ -1,0 +1,1433 @@
+package cn.ss0070;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.pm.ActivityInfo;
+import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.hardware.SensorManager;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.OrientationEventListener;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.SeekBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+
+public class MainActivity extends Activity {
+    private static final int REQUEST_STORAGE = 100;
+
+    private static final String UI_PREFS = "player_ui_prefs";
+    private static final String PREF_ORIENTATION = "orientation_mode";
+    private static final int ORIENT_AUTO = 0;
+    private static final int ORIENT_LANDSCAPE = 1;
+    private static final int ORIENT_PORTRAIT = 2;
+    private static final long AUTO_ORIENTATION_DEBOUNCE_MS = 650L;
+    private static final int AUTO_ORIENTATION_HYSTERESIS_DEG = 15;
+
+    private BridgeService service;
+    private boolean bound;
+    private boolean pendingLocalActivation;
+    private boolean seeking;
+    private boolean landscape;
+    private int orientationMode = ORIENT_AUTO;
+    private int lastConfigOrientation = Configuration.ORIENTATION_PORTRAIT;
+    private int lastAutoOrientation = Configuration.ORIENTATION_PORTRAIT;
+    private int pendingAutoOrientation = Configuration.ORIENTATION_UNDEFINED;
+    private long pendingAutoSince;
+    private OrientationEventListener orientationListener;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    private SourceType activeSource = SourceType.BLUETOOTH;
+    private NowPlaying currentNow;
+    private List<LocalSource.Track> localTracks = new ArrayList<>();
+    private final List<LocalSource.Track> visibleTracks = new ArrayList<>();
+    private String libraryStatus = "";
+    private String searchQuery = "";
+    private String lastAppliedLyrics = null;
+
+    private LinearLayout playerRoot;
+    private View radioPlaceholder;
+    private SourceTabView tabBluetooth;
+    private SourceTabView tabLocal;
+    private SourceTabView tabRadio;
+    private LinearLayout orientationButton;
+    private TextView orientationLabel;
+    private CoverArtView coverView;
+    private TextView nowTitle;
+    private TextView nowArtist;
+    private SeekBar seekBar;
+    private TextView elapsedView;
+    private TextView durationView;
+    private FrameLayout playButton;
+    private IconView playIcon;
+    private LyricsView lyricsView;
+    private TextView lyricsTagView;
+    private TextView listCountView;
+    private EditText searchEdit;
+    private ListView listView;
+    private TextView emptyView;
+    private TrackAdapter adapter;
+
+    private final ServiceConnection connection = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            service = ((BridgeService.LocalBinder) binder).getService();
+            bound = true;
+            service.setUiListener(uiListener);
+            activeSource = service.getActiveSource();
+            currentNow = service.getNowPlaying();
+            libraryStatus = service.getLocalLibraryStatus();
+            List<LocalSource.Track> tracks = service.getLocalTracks();
+            localTracks = tracks != null ? new ArrayList<>(tracks) : new ArrayList<LocalSource.Track>();
+            updateSourceUi();
+            refreshLocalList();
+            applyNowPlaying(currentNow, true);
+            if (activeSource == SourceType.LOCAL && !hasStoragePermission()) {
+                requestStoragePermission(false);
+            }
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            service = null;
+            bound = false;
+        }
+    };
+
+    private final BridgeService.UiListener uiListener = new BridgeService.UiListener() {
+        @Override
+        public void onNowPlaying(NowPlaying state) {
+            if (state != null) {
+                currentNow = state;
+            }
+            applyNowPlaying(currentNow, false);
+        }
+
+        @Override
+        public void onSourceChanged(SourceType source) {
+            activeSource = source != null ? source : SourceType.BLUETOOTH;
+            lastAppliedLyrics = "";
+            if (lyricsView != null) {
+                lyricsView.setLyricsBase64("", 0L);
+            }
+            if (coverView != null) {
+                coverView.setArtworkUrl("");
+            }
+            updateSourceUi();
+            updateLyricsTag();
+            if (nowTitle != null) {
+                nowTitle.setText("正在切换音源…");
+                nowArtist.setText(sourceLabel(activeSource));
+            }
+            updateListHighlight();
+        }
+
+        @Override
+        public void onLocalLibraryChanged(List<LocalSource.Track> tracks, String status) {
+            localTracks = tracks != null ? new ArrayList<>(tracks) : new ArrayList<LocalSource.Track>();
+            libraryStatus = status != null ? status : "";
+            refreshLocalList();
+            updateListHighlight();
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        getWindow().setStatusBarColor(Ui.BG_TOP);
+        getWindow().setNavigationBarColor(0xFF0C1324);
+        orientationMode = getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .getInt(PREF_ORIENTATION, ORIENT_AUTO);
+        Configuration config = getResources().getConfiguration();
+        lastConfigOrientation = config.orientation;
+        lastAutoOrientation = config.orientation;
+        initOrientationListener();
+        applyInitialOrientation();
+        rebuildUi();
+        startService(new Intent(this, BridgeService.class).setAction(BridgeService.ACTION_ENABLE));
+        bindService(new Intent(this, BridgeService.class), connection, Context.BIND_AUTO_CREATE);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (orientationMode == ORIENT_AUTO) {
+            lastAutoOrientation = getResources().getConfiguration().orientation;
+            pendingAutoOrientation = Configuration.ORIENTATION_UNDEFINED;
+            enableOrientationListener();
+        } else {
+            disableOrientationListener();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        disableOrientationListener();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        disableOrientationListener();
+        uiHandler.removeCallbacksAndMessages(null);
+        if (service != null) {
+            service.setUiListener(null);
+        }
+        if (bound) {
+            try {
+                unbindService(connection);
+            } catch (Throwable ignored) {
+            }
+            bound = false;
+        }
+        super.onDestroy();
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        boolean orientationChanged = newConfig.orientation != lastConfigOrientation;
+        lastConfigOrientation = newConfig.orientation;
+        if (orientationMode == ORIENT_AUTO) {
+            lastAutoOrientation = newConfig.orientation;
+            pendingAutoOrientation = Configuration.ORIENTATION_UNDEFINED;
+        }
+        if (orientationChanged) {
+            landscape = newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE;
+            rebuildUi();
+        }
+    }
+
+    private void applyInitialOrientation() {
+        Configuration config = getResources().getConfiguration();
+        int target;
+        if (orientationMode == ORIENT_LANDSCAPE) {
+            target = Configuration.ORIENTATION_LANDSCAPE;
+        } else if (orientationMode == ORIENT_PORTRAIT) {
+            target = Configuration.ORIENTATION_PORTRAIT;
+        } else {
+            target = config.orientation == Configuration.ORIENTATION_LANDSCAPE
+                    ? Configuration.ORIENTATION_LANDSCAPE
+                    : Configuration.ORIENTATION_PORTRAIT;
+            lastAutoOrientation = target;
+        }
+        landscape = target == Configuration.ORIENTATION_LANDSCAPE;
+        setRequestedOrientation(landscape
+                ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+    }
+
+    private void initOrientationListener() {
+        orientationListener = new OrientationEventListener(this, SensorManager.SENSOR_DELAY_NORMAL) {
+            @Override
+            public void onOrientationChanged(int orientation) {
+                if (orientationMode != ORIENT_AUTO || orientation == ORIENTATION_UNKNOWN) {
+                    return;
+                }
+                int desired = desiredOrientationForAngle(orientation);
+                if (desired == lastAutoOrientation) {
+                    pendingAutoOrientation = Configuration.ORIENTATION_UNDEFINED;
+                    return;
+                }
+                long now = SystemClock.uptimeMillis();
+                if (desired != pendingAutoOrientation) {
+                    pendingAutoOrientation = desired;
+                    pendingAutoSince = now;
+                    return;
+                }
+                if (now - pendingAutoSince < AUTO_ORIENTATION_DEBOUNCE_MS) {
+                    return;
+                }
+                pendingAutoOrientation = Configuration.ORIENTATION_UNDEFINED;
+                lastAutoOrientation = desired;
+                setRequestedOrientation(desired == Configuration.ORIENTATION_LANDSCAPE
+                        ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            }
+        };
+    }
+
+    private int desiredOrientationForAngle(int angle) {
+        int dPortrait = Math.min(Math.abs(angle), Math.min(Math.abs(angle - 360), Math.abs(angle - 180)));
+        int dLandscape = Math.min(Math.abs(angle - 90), Math.abs(angle - 270));
+        int current = lastAutoOrientation != Configuration.ORIENTATION_UNDEFINED
+                ? lastAutoOrientation
+                : (landscape ? Configuration.ORIENTATION_LANDSCAPE : Configuration.ORIENTATION_PORTRAIT);
+        if (current == Configuration.ORIENTATION_LANDSCAPE) {
+            if (dPortrait + AUTO_ORIENTATION_HYSTERESIS_DEG < dLandscape) {
+                return Configuration.ORIENTATION_PORTRAIT;
+            }
+            return Configuration.ORIENTATION_LANDSCAPE;
+        }
+        if (dLandscape + AUTO_ORIENTATION_HYSTERESIS_DEG < dPortrait) {
+            return Configuration.ORIENTATION_LANDSCAPE;
+        }
+        return Configuration.ORIENTATION_PORTRAIT;
+    }
+
+    private void enableOrientationListener() {
+        if (orientationListener == null) {
+            return;
+        }
+        if (orientationListener.canDetectOrientation()) {
+            orientationListener.enable();
+        } else {
+            orientationListener.disable();
+        }
+    }
+
+    private void disableOrientationListener() {
+        if (orientationListener != null) {
+            orientationListener.disable();
+        }
+    }
+
+    private void cycleOrientationMode() {
+        orientationMode = (orientationMode + 1) % 3;
+        getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .edit()
+                .putInt(PREF_ORIENTATION, orientationMode)
+                .apply();
+        applyOrientationMode();
+    }
+
+    private void applyOrientationMode() {
+        if (orientationMode == ORIENT_AUTO) {
+            int current = getResources().getConfiguration().orientation;
+            lastAutoOrientation = current;
+            pendingAutoOrientation = Configuration.ORIENTATION_UNDEFINED;
+            setRequestedOrientation(current == Configuration.ORIENTATION_LANDSCAPE
+                    ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            enableOrientationListener();
+        } else {
+            disableOrientationListener();
+            setRequestedOrientation(orientationMode == ORIENT_LANDSCAPE
+                    ? ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        }
+        updateOrientationButton();
+    }
+
+    private void updateOrientationButton() {
+        if (orientationLabel == null) {
+            return;
+        }
+        String label;
+        if (orientationMode == ORIENT_LANDSCAPE) {
+            label = "横屏";
+        } else if (orientationMode == ORIENT_PORTRAIT) {
+            label = "竖屏";
+        } else {
+            label = "自动旋转";
+        }
+        orientationLabel.setText(label);
+        if (orientationButton != null) {
+            orientationButton.setContentDescription("屏幕方向：" + label + "，点击切换");
+        }
+    }
+
+    private void rebuildUi() {
+        lastAppliedLyrics = null;
+        seeking = false;
+        View root = buildRoot();
+        setContentView(root);
+        updateSourceUi();
+        refreshLocalList();
+        applyNowPlaying(currentNow, true);
+        updateOrientationButton();
+    }
+
+    private View buildRoot() {
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Ui.BG_TOP);
+        BackdropView backdrop = new BackdropView(this);
+        root.addView(backdrop, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        int padH = Ui.dp(this, landscape ? 24f : 14f);
+        int padTop = Ui.dp(this, landscape ? 12f : 12f);
+        int padBottom = Ui.dp(this, landscape ? 16f : 12f);
+        page.setPadding(padH, padTop, padH, padBottom);
+        root.addView(page, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        if (landscape) {
+            page.addView(buildLandscapeTopBar(), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 46f)));
+        } else {
+            page.addView(buildPortraitTopBar(), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout tabs = buildSourceTabs(isCompactTabs());
+            LinearLayout.LayoutParams tabsLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 44f));
+            tabsLp.topMargin = Ui.dp(this, 10f);
+            page.addView(tabs, tabsLp);
+        }
+
+        FrameLayout bodyHost = new FrameLayout(this);
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        bodyLp.topMargin = Ui.dp(this, landscape ? 12f : 10f);
+        page.addView(bodyHost, bodyLp);
+
+        playerRoot = buildPlayerRoot();
+        bodyHost.addView(playerRoot, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        radioPlaceholder = buildRadioPlaceholder();
+        bodyHost.addView(radioPlaceholder, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return root;
+    }
+
+    private View buildLandscapeTopBar() {
+        FrameLayout top = new FrameLayout(this);
+        int widthDp = getResources().getConfiguration().screenWidthDp;
+        boolean compactBrand = widthDp < 640;
+        LinearLayout brand = buildBrand(!compactBrand);
+        top.addView(brand, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.START | Gravity.CENTER_VERTICAL));
+
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        int reserved = Ui.dp(this, (compactBrand ? 56f : 190f) + 125f);
+        int available = screenWidth - reserved;
+        int segWidth = Math.max(Ui.dp(this, 250f),
+                Math.min(Ui.dp(this, 500f), available));
+        LinearLayout tabs = buildSourceTabs(isCompactTabs());
+        top.addView(tabs, new FrameLayout.LayoutParams(
+                segWidth, Ui.dp(this, 42f), Gravity.CENTER));
+
+        LinearLayout orient = buildOrientationButton();
+        top.addView(orient, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38f),
+                Gravity.END | Gravity.CENTER_VERTICAL));
+        return top;
+    }
+
+    private View buildPortraitTopBar() {
+        LinearLayout top = new LinearLayout(this);
+        top.setOrientation(LinearLayout.HORIZONTAL);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout brand = buildBrand(true);
+        top.addView(brand, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        LinearLayout orient = buildOrientationButton();
+        top.addView(orient, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 38f)));
+        return top;
+    }
+
+    private boolean isCompactTabs() {
+        int widthDp = getResources().getConfiguration().screenWidthDp;
+        return landscape ? widthDp < 720 : widthDp < 420;
+    }
+
+    private LinearLayout buildBrand(boolean showText) {
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.HORIZONTAL);
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+
+        int logoSize = Ui.dp(this, landscape ? 36f : 32f);
+        FrameLayout logo = new FrameLayout(this);
+        logo.setBackground(Ui.gradientOval(Ui.ACCENT, Ui.ACCENT_2));
+        IconView logoIcon = new IconView(this);
+        logoIcon.setIcon(IconView.NOTE);
+        logoIcon.setColor(Ui.DARK_TEXT);
+        int iconSize = Ui.dp(this, landscape ? 19f : 17f);
+        logo.addView(logoIcon, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
+        brand.addView(logo, new LinearLayout.LayoutParams(logoSize, logoSize));
+        if (!showText) {
+            return brand;
+        }
+
+        TextView brandText = Ui.text(this, "车载音乐桥接",
+                landscape ? 18f : 17f, Ui.TEXT_PRIMARY, Ui.medium());
+        Ui.singleLine(brandText);
+        LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        textLp.leftMargin = Ui.dp(this, 10f);
+        brand.addView(brandText, textLp);
+        return brand;
+    }
+
+    private LinearLayout buildSourceTabs(boolean compact) {
+        LinearLayout container = new LinearLayout(this);
+        container.setOrientation(LinearLayout.HORIZONTAL);
+        int pad = Ui.dp(this, 4f);
+        container.setPadding(pad, pad, pad, pad);
+        container.setBackground(Ui.roundedStroke(
+                0xCC0E1628, Ui.dp(this, 21f), 0x337C9CC7, Ui.dp(this, 1f)));
+
+        tabBluetooth = new SourceTabView(this, IconView.BLUETOOTH, SourceType.BLUETOOTH.label, false, compact);
+        tabLocal = new SourceTabView(this, IconView.MUSIC, SourceType.LOCAL.label, false, compact);
+        tabRadio = new SourceTabView(this, IconView.RADIO, "本地广播", true, compact);
+
+        tabBluetooth.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectSource(SourceType.BLUETOOTH);
+            }
+        });
+        tabLocal.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectSource(SourceType.LOCAL);
+            }
+        });
+        tabRadio.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectSource(SourceType.RADIO);
+            }
+        });
+
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        container.addView(tabBluetooth, lp);
+        container.addView(tabLocal, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        container.addView(tabRadio, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        return container;
+    }
+
+    private LinearLayout buildOrientationButton() {
+        LinearLayout button = new LinearLayout(this);
+        button.setOrientation(LinearLayout.HORIZONTAL);
+        button.setGravity(Gravity.CENTER_VERTICAL);
+        button.setPadding(Ui.dp(this, 12f), 0, Ui.dp(this, 13f), 0);
+        button.setBackground(Ui.rippleRound(this, 0x99151E33, 0x337C9CC7, 19f, 1f));
+        button.setClickable(true);
+        button.setFocusable(true);
+        button.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                cycleOrientationMode();
+            }
+        });
+
+        IconView icon = new IconView(this);
+        icon.setIcon(IconView.ROTATE);
+        icon.setColor(Ui.TEXT_SECONDARY);
+        int iconSize = Ui.dp(this, 15f);
+        button.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
+
+        orientationLabel = Ui.text(this, "", 12f, Ui.TEXT_SECONDARY, Ui.medium());
+        Ui.singleLine(orientationLabel);
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        labelLp.leftMargin = Ui.dp(this, 6f);
+        button.addView(orientationLabel, labelLp);
+
+        orientationButton = button;
+        updateOrientationButton();
+        return button;
+    }
+
+    private LinearLayout buildPlayerRoot() {
+        LinearLayout root = new LinearLayout(this);
+        if (landscape) {
+            root.setOrientation(LinearLayout.HORIZONTAL);
+            int coverSize = computeCoverSize(true);
+            LinearLayout nowBlock = buildNowPlayingBlock(true, coverSize);
+            root.addView(nowBlock, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 0.30f));
+
+            LinearLayout lyricsCard = buildLyricsCard(true);
+            LinearLayout.LayoutParams lyricsLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 0.33f);
+            lyricsLp.leftMargin = Ui.dp(this, 14f);
+            root.addView(lyricsCard, lyricsLp);
+
+            LinearLayout playlistCard = buildPlaylistCard(true);
+            LinearLayout.LayoutParams playlistLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 0.37f);
+            playlistLp.leftMargin = Ui.dp(this, 14f);
+            root.addView(playlistCard, playlistLp);
+        } else {
+            root.setOrientation(LinearLayout.VERTICAL);
+            int coverSize = computeCoverSize(false);
+            LinearLayout nowBlock = buildNowPlayingBlock(false, coverSize);
+            root.addView(nowBlock, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+            LinearLayout cards = new LinearLayout(this);
+            cards.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams cardsLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            cardsLp.topMargin = Ui.dp(this, 12f);
+            root.addView(cards, cardsLp);
+
+            LinearLayout lyricsCard = buildLyricsCard(false);
+            cards.addView(lyricsCard, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+            LinearLayout playlistCard = buildPlaylistCard(false);
+            LinearLayout.LayoutParams playlistLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+            playlistLp.topMargin = Ui.dp(this, 10f);
+            cards.addView(playlistCard, playlistLp);
+        }
+        return root;
+    }
+
+    private int computeCoverSize(boolean isLandscape) {
+        int w = getResources().getDisplayMetrics().widthPixels;
+        int h = getResources().getDisplayMetrics().heightPixels;
+        int size;
+        if (isLandscape) {
+            size = Math.min(Ui.dp(this, 230f),
+                    Math.min((int) (w * 0.23f), (int) (h * 0.35f)));
+            return Math.max(Ui.dp(this, 110f), size);
+        }
+        size = Math.min(Ui.dp(this, 210f),
+                Math.min((int) (w * 0.46f), (int) (h * 0.20f)));
+        return Math.max(Ui.dp(this, 100f), size);
+    }
+
+    private LinearLayout buildNowPlayingBlock(boolean isLandscape, int coverSize) {
+        LinearLayout block = new LinearLayout(this);
+        block.setOrientation(LinearLayout.VERTICAL);
+        block.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        coverView = new CoverArtView(this);
+        block.addView(coverView, new LinearLayout.LayoutParams(coverSize, coverSize));
+
+        int textGravity = isLandscape ? Gravity.START : Gravity.CENTER_HORIZONTAL;
+        nowTitle = Ui.text(this, "未在播放", isLandscape ? 21f : 23f,
+                Ui.TEXT_PRIMARY, Ui.medium());
+        nowTitle.setGravity(textGravity);
+        Ui.singleLine(nowTitle);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = Ui.dp(this, isLandscape ? 14f : 10f);
+        block.addView(nowTitle, titleLp);
+
+        nowArtist = Ui.text(this, "", isLandscape ? 13.5f : 14f,
+                Ui.TEXT_SECONDARY, Ui.regular());
+        nowArtist.setGravity(textGravity);
+        Ui.singleLine(nowArtist);
+        LinearLayout.LayoutParams artistLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        artistLp.topMargin = Ui.dp(this, 4f);
+        block.addView(nowArtist, artistLp);
+
+        seekBar = buildSeekBar();
+        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        seekLp.topMargin = Ui.dp(this, isLandscape ? 6f : 4f);
+        block.addView(seekBar, seekLp);
+
+        LinearLayout timeRow = new LinearLayout(this);
+        timeRow.setOrientation(LinearLayout.HORIZONTAL);
+        timeRow.setGravity(Gravity.CENTER_VERTICAL);
+        elapsedView = Ui.text(this, "00:00", 11f, Ui.TEXT_TERTIARY, Ui.regular());
+        durationView = Ui.text(this, "--:--", 11f, Ui.TEXT_TERTIARY, Ui.regular());
+        durationView.setGravity(Gravity.END);
+        timeRow.addView(elapsedView, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        timeRow.addView(durationView, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        block.addView(timeRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout controls = buildPlaybackControls(isLandscape);
+        LinearLayout.LayoutParams controlsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        controlsLp.topMargin = Ui.dp(this, 4f);
+        block.addView(controls, controlsLp);
+        return block;
+    }
+
+    private SeekBar buildSeekBar() {
+        SeekBar bar = new SeekBar(this);
+        bar.setMax(1);
+        bar.setProgress(0);
+        bar.setEnabled(false);
+        bar.setAlpha(0.45f);
+        bar.setPadding(0, Ui.dp(this, 5f), 0, Ui.dp(this, 5f));
+        bar.setMinimumHeight(Ui.dp(this, 26f));
+        bar.setProgressTintList(android.content.res.ColorStateList.valueOf(Ui.ACCENT));
+        bar.setProgressBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF273450));
+        bar.setThumbTintList(android.content.res.ColorStateList.valueOf(Ui.TEXT_PRIMARY));
+        bar.setSplitTrack(false);
+        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (fromUser && elapsedView != null) {
+                    elapsedView.setText(formatTime(progress));
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {
+                seeking = true;
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                seeking = false;
+                if (service != null && seekBar.isEnabled()) {
+                    service.seek(seekBar.getProgress());
+                }
+            }
+        });
+        return bar;
+    }
+
+    private LinearLayout buildPlaybackControls(boolean isLandscape) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER);
+
+        int smallSize = Ui.dp(this, isLandscape ? 52f : 54f);
+        int playSize = Ui.dp(this, isLandscape ? 68f : 66f);
+
+        FrameLayout prev = buildGhostButton(IconView.PREVIOUS, smallSize, "上一曲");
+        prev.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (service != null) {
+                    service.previous();
+                }
+            }
+        });
+        LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(smallSize, smallSize);
+        prevLp.rightMargin = Ui.dp(this, 16f);
+        row.addView(prev, prevLp);
+
+        playButton = new FrameLayout(this);
+        playButton.setClickable(true);
+        playButton.setFocusable(true);
+        Drawable playBg = Ui.ripple(this,
+                Ui.gradientOval(Ui.ACCENT, Ui.ACCENT_2), 0f, true);
+        playButton.setBackground(playBg);
+        playIcon = new IconView(this);
+        playIcon.setIcon(IconView.PLAY);
+        playIcon.setColor(Ui.DARK_TEXT);
+        int playIconSize = Math.round(playSize * 0.44f);
+        playButton.addView(playIcon, new FrameLayout.LayoutParams(
+                playIconSize, playIconSize, Gravity.CENTER));
+        playButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (service == null) {
+                    return;
+                }
+                boolean playing = currentNow != null && currentNow.playing;
+                if (playing) {
+                    service.pause();
+                } else {
+                    service.play();
+                }
+            }
+        });
+        row.addView(playButton, new LinearLayout.LayoutParams(playSize, playSize));
+
+        FrameLayout next = buildGhostButton(IconView.NEXT, smallSize, "下一曲");
+        next.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (service != null) {
+                    service.next();
+                }
+            }
+        });
+        LinearLayout.LayoutParams nextLp = new LinearLayout.LayoutParams(smallSize, smallSize);
+        nextLp.leftMargin = Ui.dp(this, 16f);
+        row.addView(next, nextLp);
+        return row;
+    }
+
+    private FrameLayout buildGhostButton(int icon, int sizePx, String description) {
+        FrameLayout button = new FrameLayout(this);
+        button.setClickable(true);
+        button.setFocusable(true);
+        button.setContentDescription(description);
+        button.setBackground(Ui.rippleCircle(this, 0x1AFFFFFF));
+        IconView iconView = new IconView(this);
+        iconView.setIcon(icon);
+        iconView.setColor(Ui.TEXT_PRIMARY);
+        int iconSize = Math.round(sizePx * 0.52f);
+        button.addView(iconView, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
+        return button;
+    }
+
+    private LinearLayout buildLyricsCard(boolean isLandscape) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.card(this, 20f));
+        card.setPadding(
+                Ui.dp(this, isLandscape ? 18f : 14f),
+                Ui.dp(this, isLandscape ? 16f : 12f),
+                Ui.dp(this, isLandscape ? 18f : 14f),
+                Ui.dp(this, isLandscape ? 12f : 10f));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = Ui.text(this, "歌词", isLandscape ? 16f : 15f,
+                Ui.TEXT_PRIMARY, Ui.medium());
+        Ui.singleLine(title);
+        header.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        lyricsTagView = Ui.text(this, "", 11f, Ui.TEXT_TERTIARY, Ui.regular());
+        lyricsTagView.setGravity(Gravity.END);
+        Ui.singleLine(lyricsTagView);
+        LinearLayout.LayoutParams tagLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tagLp.leftMargin = Ui.dp(this, 10f);
+        header.addView(lyricsTagView, tagLp);
+        card.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        lyricsView = new LyricsView(this);
+        lyricsView.setCompact(!isLandscape);
+        LinearLayout.LayoutParams lyricsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        lyricsLp.topMargin = Ui.dp(this, 6f);
+        card.addView(lyricsView, lyricsLp);
+        return card;
+    }
+
+    private LinearLayout buildPlaylistCard(boolean isLandscape) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setBackground(Ui.card(this, 20f));
+        card.setPadding(
+                Ui.dp(this, isLandscape ? 14f : 12f),
+                Ui.dp(this, isLandscape ? 14f : 10f),
+                Ui.dp(this, isLandscape ? 14f : 12f),
+                Ui.dp(this, isLandscape ? 8f : 6f));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout titleBox = new LinearLayout(this);
+        titleBox.setOrientation(LinearLayout.VERTICAL);
+        TextView title = Ui.text(this, "播放列表", isLandscape ? 16f : 15f,
+                Ui.TEXT_PRIMARY, Ui.medium());
+        Ui.singleLine(title);
+        titleBox.addView(title, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        listCountView = Ui.text(this, "共 0 首", 10f, Ui.TEXT_TERTIARY, Ui.regular());
+        Ui.singleLine(listCountView);
+        LinearLayout.LayoutParams countLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        countLp.topMargin = Ui.dp(this, 2f);
+        titleBox.addView(listCountView, countLp);
+        header.addView(titleBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        LinearLayout searchBox = new LinearLayout(this);
+        searchBox.setOrientation(LinearLayout.HORIZONTAL);
+        searchBox.setGravity(Gravity.CENTER_VERTICAL);
+        searchBox.setPadding(Ui.dp(this, 9f), 0, Ui.dp(this, 6f), 0);
+        searchBox.setBackground(Ui.roundedStroke(
+                0xFF0E1628, Ui.dp(this, 17f), 0x337C9CC7, Ui.dp(this, 1f)));
+        IconView searchIcon = new IconView(this);
+        searchIcon.setIcon(IconView.SEARCH);
+        searchIcon.setColor(Ui.TEXT_TERTIARY);
+        int searchIconSize = Ui.dp(this, 14f);
+        searchBox.addView(searchIcon, new LinearLayout.LayoutParams(searchIconSize, searchIconSize));
+
+        searchEdit = new EditText(this);
+        searchEdit.setHint("搜索歌曲、歌手");
+        searchEdit.setTextSize(12f);
+        searchEdit.setTextColor(Ui.TEXT_PRIMARY);
+        searchEdit.setHintTextColor(Ui.TEXT_TERTIARY);
+        searchEdit.setBackground(null);
+        searchEdit.setSingleLine(true);
+        searchEdit.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchEdit.setIncludeFontPadding(false);
+        searchEdit.setGravity(Gravity.CENTER_VERTICAL);
+        searchEdit.setHighlightColor(0x3337D6C4);
+        searchEdit.setPadding(Ui.dp(this, 5f), 0, 0, 0);
+        searchEdit.setText(searchQuery);
+        if (searchQuery.length() > 0) {
+            searchEdit.setSelection(searchQuery.length());
+        }
+        searchBox.addView(searchEdit, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        searchEdit.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+                searchQuery = s != null ? s.toString() : "";
+                refreshLocalList();
+            }
+        });
+
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
+                0, Ui.dp(this, 34f), 1f);
+        searchLp.leftMargin = Ui.dp(this, 10f);
+        header.addView(searchBox, searchLp);
+
+        FrameLayout refreshButton = new FrameLayout(this);
+        refreshButton.setClickable(true);
+        refreshButton.setFocusable(true);
+        refreshButton.setContentDescription("重新扫描本地音乐");
+        refreshButton.setBackground(Ui.rippleRound(this, 0x99151E33, 0x337C9CC7, 12f, 1f));
+        IconView refreshIcon = new IconView(this);
+        refreshIcon.setIcon(IconView.REFRESH);
+        refreshIcon.setColor(Ui.TEXT_SECONDARY);
+        int refreshIconSize = Ui.dp(this, 16f);
+        refreshButton.addView(refreshIcon, new FrameLayout.LayoutParams(
+                refreshIconSize, refreshIconSize, Gravity.CENTER));
+        refreshButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (!hasStoragePermission()) {
+                    requestStoragePermission(false);
+                } else if (service != null) {
+                    service.rescanLocal();
+                }
+            }
+        });
+        LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 34f), Ui.dp(this, 34f));
+        refreshLp.leftMargin = Ui.dp(this, 6f);
+        header.addView(refreshButton, refreshLp);
+
+        card.addView(header, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        FrameLayout listWrap = new FrameLayout(this);
+        listView = new ListView(this);
+        listView.setBackground(null);
+        listView.setDivider(null);
+        listView.setDividerHeight(0);
+        listView.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        listView.setVerticalScrollBarEnabled(false);
+        listView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        listView.setClipToPadding(false);
+        listView.setPadding(0, Ui.dp(this, 4f), 0, 0);
+        listView.setCacheColorHint(Color.TRANSPARENT);
+        adapter = new TrackAdapter();
+        listView.setAdapter(adapter);
+
+        emptyView = Ui.text(this, "", 12f, Ui.TEXT_SECONDARY, Ui.regular());
+        emptyView.setGravity(Gravity.CENTER);
+        emptyView.setLineSpacing(Ui.dp(this, 4f), 1f);
+        emptyView.setPadding(Ui.dp(this, 10f), Ui.dp(this, 8f),
+                Ui.dp(this, 10f), Ui.dp(this, 8f));
+
+        listWrap.addView(listView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        listWrap.addView(emptyView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER));
+        listView.setEmptyView(emptyView);
+
+        LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        listLp.topMargin = Ui.dp(this, 6f);
+        card.addView(listWrap, listLp);
+        return card;
+    }
+
+    private View buildRadioPlaceholder() {
+        FrameLayout wrapper = new FrameLayout(this);
+        int screenWidth = getResources().getDisplayMetrics().widthPixels;
+        int cardWidth = Math.min(Ui.dp(this, 460f), screenWidth - Ui.dp(this, 56f));
+        if (cardWidth < Ui.dp(this, 260f)) {
+            cardWidth = Math.max(Ui.dp(this, 220f), screenWidth - Ui.dp(this, 28f));
+        }
+
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(Ui.card(this, 22f));
+        card.setPadding(Ui.dp(this, 26f), Ui.dp(this, 24f),
+                Ui.dp(this, 26f), Ui.dp(this, 24f));
+
+        int circleSize = Ui.dp(this, 86f);
+        FrameLayout iconCircle = new FrameLayout(this);
+        iconCircle.setBackground(Ui.roundedStroke(
+                0x1F37D6C4, circleSize * 0.5f, 0x5537D6C4, Ui.dp(this, 1f)));
+        IconView radioIcon = new IconView(this);
+        radioIcon.setIcon(IconView.RADIO);
+        radioIcon.setColor(Ui.ACCENT);
+        int radioIconSize = Ui.dp(this, 40f);
+        iconCircle.addView(radioIcon, new FrameLayout.LayoutParams(
+                radioIconSize, radioIconSize, Gravity.CENTER));
+        card.addView(iconCircle, new LinearLayout.LayoutParams(circleSize, circleSize));
+
+        TextView title = Ui.text(this, "本地广播", 25f, Ui.TEXT_PRIMARY, Ui.medium());
+        title.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleLp.topMargin = Ui.dp(this, 18f);
+        card.addView(title, titleLp);
+
+        TextView badge = Ui.text(this, "稍后上线", 11f, Ui.ACCENT, Ui.medium());
+        badge.setGravity(Gravity.CENTER);
+        badge.setPadding(Ui.dp(this, 10f), Ui.dp(this, 4f),
+                Ui.dp(this, 10f), Ui.dp(this, 4f));
+        badge.setBackground(Ui.rounded(Ui.ACCENT_SOFT, Ui.dp(this, 10f)));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        badgeLp.topMargin = Ui.dp(this, 10f);
+        card.addView(badge, badgeLp);
+
+        TextView desc = Ui.text(this, "本地广播功能正在接入中\n当前可先使用蓝牙音乐或本地音乐",
+                13.5f, Ui.TEXT_SECONDARY, Ui.regular());
+        desc.setGravity(Gravity.CENTER);
+        desc.setLineSpacing(Ui.dp(this, 4f), 1f);
+        LinearLayout.LayoutParams descLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        descLp.topMargin = Ui.dp(this, 14f);
+        card.addView(desc, descLp);
+
+        LinearLayout buttons = new LinearLayout(this);
+        buttons.setOrientation(LinearLayout.HORIZONTAL);
+
+        TextView bluetoothButton = Ui.text(this, "切换到蓝牙音乐", 13f, Ui.DARK_TEXT, Ui.medium());
+        bluetoothButton.setGravity(Gravity.CENTER);
+        bluetoothButton.setPadding(Ui.dp(this, 6f), Ui.dp(this, 11f),
+                Ui.dp(this, 6f), Ui.dp(this, 11f));
+        bluetoothButton.setBackground(Ui.ripple(this,
+                Ui.gradient(Ui.ACCENT, 0xFF4FB8F8, Ui.dp(this, 18f),
+                        GradientDrawable.Orientation.LEFT_RIGHT), Ui.dp(this, 18f), false));
+        bluetoothButton.setClickable(true);
+        bluetoothButton.setFocusable(true);
+        bluetoothButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectSource(SourceType.BLUETOOTH);
+            }
+        });
+        LinearLayout.LayoutParams btLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        btLp.rightMargin = Ui.dp(this, 5f);
+        buttons.addView(bluetoothButton, btLp);
+
+        TextView localButton = Ui.text(this, "播放本地音乐", 13f, Ui.TEXT_PRIMARY, Ui.medium());
+        localButton.setGravity(Gravity.CENTER);
+        localButton.setPadding(Ui.dp(this, 6f), Ui.dp(this, 11f),
+                Ui.dp(this, 6f), Ui.dp(this, 11f));
+        localButton.setBackground(Ui.rippleRound(this, 0x99151E33, 0x447C9CC7, 18f, 1f));
+        localButton.setClickable(true);
+        localButton.setFocusable(true);
+        localButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                selectSource(SourceType.LOCAL);
+            }
+        });
+        LinearLayout.LayoutParams localLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        localLp.leftMargin = Ui.dp(this, 5f);
+        buttons.addView(localButton, localLp);
+
+        LinearLayout.LayoutParams buttonsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        buttonsLp.topMargin = Ui.dp(this, 22f);
+        card.addView(buttons, buttonsLp);
+
+        wrapper.addView(card, new FrameLayout.LayoutParams(
+                cardWidth, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+        return wrapper;
+    }
+
+    private void selectSource(SourceType type) {
+        if (service == null || type == null) {
+            return;
+        }
+        if (type == SourceType.LOCAL) {
+            if (!hasStoragePermission()) {
+                requestStoragePermission(true);
+                return;
+            }
+            service.setActiveSource(SourceType.LOCAL, false);
+            if (localTracks.isEmpty()) {
+                service.rescanLocal();
+            }
+        } else if (type == SourceType.BLUETOOTH) {
+            service.setActiveSource(SourceType.BLUETOOTH, true);
+        } else {
+            service.setActiveSource(SourceType.RADIO, false);
+        }
+    }
+
+    private void updateSourceUi() {
+        if (tabBluetooth != null) {
+            tabBluetooth.setActive(activeSource == SourceType.BLUETOOTH);
+            tabLocal.setActive(activeSource == SourceType.LOCAL);
+            tabRadio.setActive(activeSource == SourceType.RADIO);
+        }
+        boolean radio = activeSource == SourceType.RADIO;
+        if (playerRoot != null) {
+            playerRoot.setVisibility(radio ? View.GONE : View.VISIBLE);
+        }
+        if (radioPlaceholder != null) {
+            radioPlaceholder.setVisibility(radio ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void applyNowPlaying(NowPlaying state, boolean forceLyrics) {
+        if (nowTitle == null || activeSource == SourceType.RADIO) {
+            return;
+        }
+        String title = state != null ? clean(state.title) : "";
+        String artist = state != null ? clean(state.artist) : "";
+        String album = state != null ? clean(state.album) : "";
+        String message = state != null ? clean(state.message) : "";
+        long duration = state != null ? Math.max(0L, state.durationMs) : 0L;
+        long position = state != null ? Math.max(0L, state.positionMs) : 0L;
+        boolean playing = state != null && state.playing;
+
+        if (title.length() > 0) {
+            nowTitle.setText(title);
+            String subtitle = artist.length() > 0 ? artist
+                    : (album.length() > 0 ? album : sourceLabel(activeSource));
+            nowArtist.setText(subtitle);
+        } else {
+            nowTitle.setText(message.length() > 0 ? message : "未在播放");
+            nowArtist.setText(sourceLabel(activeSource));
+        }
+
+        if (coverView != null) {
+            coverView.setArtworkUrl(state != null ? clean(state.artworkUrl) : "");
+        }
+
+        String lyrics = state != null ? clean(state.lyricsBase64) : "";
+        if (lyricsView != null
+                && (forceLyrics || lastAppliedLyrics == null || !lyrics.equals(lastAppliedLyrics))) {
+            lastAppliedLyrics = lyrics;
+            lyricsView.setLyricsBase64(lyrics, duration);
+            updateLyricsTag();
+        }
+        if (lyricsView != null) {
+            lyricsView.setPosition(position, duration);
+        }
+
+        if (playIcon != null) {
+            playIcon.setIcon(playing ? IconView.PAUSE : IconView.PLAY);
+        }
+        if (playButton != null) {
+            playButton.setContentDescription(playing ? "暂停" : "播放");
+        }
+
+        updateProgress(position, duration);
+        updateListHighlight();
+    }
+
+    private void updateProgress(long position, long duration) {
+        if (seekBar == null) {
+            return;
+        }
+        if (duration > 0) {
+            int max = (int) Math.min(Integer.MAX_VALUE, duration);
+            if (seekBar.getMax() != max) {
+                seekBar.setMax(max);
+            }
+            if (!seeking) {
+                seekBar.setProgress((int) Math.min(max, position));
+            }
+            seekBar.setEnabled(true);
+            seekBar.setAlpha(1f);
+        } else {
+            if (seekBar.getMax() != 1) {
+                seekBar.setMax(1);
+            }
+            if (!seeking) {
+                seekBar.setProgress(0);
+            }
+            seekBar.setEnabled(false);
+            seekBar.setAlpha(0.45f);
+        }
+        if (durationView != null) {
+            durationView.setText(duration > 0 ? formatTime(duration) : "--:--");
+        }
+        if (elapsedView != null && !seeking) {
+            elapsedView.setText(formatTime(position));
+        }
+    }
+
+    private void updateLyricsTag() {
+        if (lyricsTagView == null) {
+            return;
+        }
+        String label = sourceLabel(activeSource);
+        boolean hasLyrics = lastAppliedLyrics != null && lastAppliedLyrics.length() > 0;
+        lyricsTagView.setText(hasLyrics ? label + " · 歌词同步" : label);
+    }
+
+    private void refreshLocalList() {
+        filterTracks();
+        if (adapter != null) {
+            adapter.setTracks(visibleTracks);
+        }
+        updateListInfo();
+        updateEmptyView();
+    }
+
+    private void filterTracks() {
+        visibleTracks.clear();
+        String query = searchQuery == null ? "" : searchQuery.trim().toLowerCase(Locale.ROOT);
+        for (LocalSource.Track track : localTracks) {
+            if (query.isEmpty()
+                    || containsIgnoreCase(track.title, query)
+                    || containsIgnoreCase(track.artist, query)
+                    || containsIgnoreCase(track.album, query)) {
+                visibleTracks.add(track);
+            }
+        }
+    }
+
+    private static boolean containsIgnoreCase(String value, String queryLower) {
+        return value != null && value.toLowerCase(Locale.ROOT).contains(queryLower);
+    }
+
+    private void updateListInfo() {
+        if (listCountView == null) {
+            return;
+        }
+        String status = clean(libraryStatus);
+        if (status.startsWith("正在扫描")) {
+            listCountView.setText("正在扫描本地音乐…");
+            return;
+        }
+        if (status.contains("权限")) {
+            listCountView.setText("需要存储权限");
+            return;
+        }
+        int total = localTracks.size();
+        int shown = visibleTracks.size();
+        if (total == 0) {
+            listCountView.setText(status.length() > 0 ? status : "暂无本地歌曲");
+        } else if (!searchQuery.trim().isEmpty() && shown != total) {
+            listCountView.setText("筛选 " + shown + " / 共 " + total + " 首");
+        } else {
+            listCountView.setText("共 " + total + " 首");
+        }
+    }
+
+    private void updateEmptyView() {
+        if (emptyView == null) {
+            return;
+        }
+        String status = clean(libraryStatus);
+        if (localTracks.isEmpty()) {
+            if (status.startsWith("正在扫描")) {
+                emptyView.setText(status);
+            } else if (status.contains("权限")) {
+                emptyView.setText("未授予存储权限\n无法扫描本地音乐");
+            } else if (status.contains("未找到")) {
+                emptyView.setText("未找到本地音乐文件\n请确认设备或 U 盘中有音频文件");
+            } else if (status.contains("尚未扫描")) {
+                emptyView.setText("尚未扫描本地音乐\n点击右上角刷新开始扫描");
+            } else if (status.length() > 0) {
+                emptyView.setText(status + "\n点击右上角刷新重新扫描");
+            } else {
+                emptyView.setText("暂无本地歌曲\n点击右上角刷新重新扫描");
+            }
+        } else if (visibleTracks.isEmpty()) {
+            emptyView.setText("没有找到匹配的歌曲\n换个关键词试试");
+        } else {
+            emptyView.setText("");
+        }
+    }
+
+    private void updateListHighlight() {
+        if (adapter == null) {
+            return;
+        }
+        String mediaId = "";
+        boolean playing = false;
+        if (activeSource == SourceType.LOCAL && currentNow != null) {
+            mediaId = currentNow.mediaId != null ? currentNow.mediaId : "";
+            playing = currentNow.playing;
+        }
+        adapter.setPlaybackState(mediaId, playing);
+    }
+
+    private void onTrackClicked(LocalSource.Track track) {
+        if (track == null) {
+            return;
+        }
+        if (!hasStoragePermission()) {
+            requestStoragePermission(true);
+            return;
+        }
+        if (service == null) {
+            return;
+        }
+        int index = -1;
+        for (int i = 0; i < localTracks.size(); i++) {
+            if (localTracks.get(i).path.equals(track.path)) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) {
+            return;
+        }
+        if (activeSource != SourceType.LOCAL) {
+            service.setActiveSource(SourceType.LOCAL, false);
+        }
+        service.playLocalTrack(index);
+    }
+
+    private boolean hasStoragePermission() {
+        return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void requestStoragePermission(boolean activateLocalAfterGrant) {
+        pendingLocalActivation = activateLocalAfterGrant;
+        requestPermissions(new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQUEST_STORAGE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_STORAGE) {
+            return;
+        }
+        boolean granted = grantResults.length > 0
+                && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (granted) {
+            if (service != null) {
+                service.rescanLocal();
+            }
+            if (pendingLocalActivation && service != null) {
+                pendingLocalActivation = false;
+                service.setActiveSource(SourceType.LOCAL, false);
+            }
+        } else {
+            pendingLocalActivation = false;
+            libraryStatus = "未授予存储权限，无法扫描本地音乐";
+            refreshLocalList();
+            if (activeSource != SourceType.LOCAL) {
+                Toast.makeText(this, libraryStatus, Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private static String sourceLabel(SourceType source) {
+        if (source == SourceType.RADIO) {
+            return "本地广播";
+        }
+        return source != null ? source.label : SourceType.BLUETOOTH.label;
+    }
+
+    private static String clean(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private static String formatTime(long ms) {
+        long totalSeconds = Math.max(0L, ms / 1000L);
+        long hours = totalSeconds / 3600L;
+        long minutes = (totalSeconds % 3600L) / 60L;
+        long seconds = totalSeconds % 60L;
+        if (hours > 0) {
+            return String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds);
+        }
+        return String.format(Locale.US, "%02d:%02d", minutes, seconds);
+    }
+
+    private final TrackRowView.OnTrackClickListener trackClickListener =
+            new TrackRowView.OnTrackClickListener() {
+                @Override
+                public void onTrackClick(LocalSource.Track track) {
+                    onTrackClicked(track);
+                }
+            };
+
+    private final class TrackAdapter extends BaseAdapter {
+        private List<LocalSource.Track> items = new ArrayList<>();
+        private String activeMediaId = "";
+        private boolean playing;
+
+        void setTracks(List<LocalSource.Track> tracks) {
+            items = tracks != null ? new ArrayList<>(tracks) : new ArrayList<LocalSource.Track>();
+            notifyDataSetChanged();
+        }
+
+        void setPlaybackState(String mediaId, boolean playing) {
+            String id = mediaId != null ? mediaId : "";
+            if (id.equals(activeMediaId) && playing == this.playing) {
+                return;
+            }
+            activeMediaId = id;
+            this.playing = playing;
+            notifyDataSetChanged();
+        }
+
+        @Override
+        public int getCount() {
+            return items.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return items.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            TrackRowView row;
+            if (convertView instanceof TrackRowView) {
+                row = (TrackRowView) convertView;
+            } else {
+                row = new TrackRowView(MainActivity.this);
+                row.setLayoutParams(TrackRowView.createListParams(MainActivity.this));
+            }
+            LocalSource.Track track = items.get(position);
+            boolean current = activeMediaId.length() > 0
+                    && track.mediaId != null && activeMediaId.equals(track.mediaId);
+            row.bind(track, position, current, current && playing, trackClickListener);
+            return row;
+        }
+    }
+}
