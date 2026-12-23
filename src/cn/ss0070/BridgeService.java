@@ -47,6 +47,8 @@ public class BridgeService extends Service {
         void onSourceChanged(SourceType source);
 
         void onLocalLibraryChanged(List<LocalSource.Track> tracks, String status);
+
+        void onRadioState(RadioState state);
     }
 
     public final class LocalBinder extends Binder {
@@ -119,6 +121,13 @@ public class BridgeService extends Service {
             public void onLocalLibraryChanged(List<LocalSource.Track> tracks, String status) {
                 if (uiListener != null) {
                     uiListener.onLocalLibraryChanged(tracks, status);
+                }
+            }
+
+            @Override
+            public void onRadioState(RadioState state) {
+                if (uiListener != null) {
+                    uiListener.onRadioState(state);
                 }
             }
         });
@@ -254,6 +263,10 @@ public class BridgeService extends Service {
         return sourceManager != null ? sourceManager.getLocalLibraryStatus() : "";
     }
 
+    public RadioState getRadioState() {
+        return sourceManager != null ? sourceManager.getRadioState() : new RadioState();
+    }
+
     public void setActiveSource(SourceType type, boolean switchOem) {
         if (sourceManager != null) {
             sourceManager.setActiveSource(type, switchOem);
@@ -297,6 +310,30 @@ public class BridgeService extends Service {
     public void rescanLocal() {
         if (sourceManager != null) {
             sourceManager.rescanLocal();
+        }
+    }
+
+    public void setRadioBand(int band) {
+        if (sourceManager != null) {
+            sourceManager.setRadioBand(band);
+        }
+    }
+
+    public void toggleRadioScan() {
+        if (sourceManager != null) {
+            sourceManager.toggleRadioScan();
+        }
+    }
+
+    public void tuneRadio(int freq) {
+        if (sourceManager != null) {
+            sourceManager.tuneRadio(freq);
+        }
+    }
+
+    public void radioStep(int direction) {
+        if (sourceManager != null) {
+            sourceManager.radioStep(direction);
         }
     }
 

@@ -20,6 +20,8 @@ final class IconView extends View {
     static final int SEARCH = 9;
     static final int REFRESH = 10;
     static final int NOTE = 11;
+    static final int CHEVRON_DOWN = 12;
+    static final int CHEVRON_UP = 13;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -29,6 +31,7 @@ final class IconView extends View {
 
     IconView(Context context) {
         super(context);
+        setLayerType(LAYER_TYPE_SOFTWARE, null);
         setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
     }
 
@@ -101,6 +104,12 @@ final class IconView extends View {
                 break;
             case REFRESH:
                 drawRefresh(canvas);
+                break;
+            case CHEVRON_DOWN:
+                drawChevron(canvas, false);
+                break;
+            case CHEVRON_UP:
+                drawChevron(canvas, true);
                 break;
             default:
                 break;
@@ -185,15 +194,20 @@ final class IconView extends View {
     }
 
     private void drawRadio(Canvas canvas) {
-        paint.setStyle(Paint.Style.FILL);
-        canvas.drawCircle(0.50f, 0.72f, 0.065f, paint);
-
         paint.setStyle(Paint.Style.STROKE);
         paint.setStrokeWidth(0.075f);
-        rect.set(0.30f, 0.52f, 0.70f, 0.92f);
-        canvas.drawArc(rect, 210f, 120f, false, paint);
-        rect.set(0.16f, 0.38f, 0.84f, 1.06f);
-        canvas.drawArc(rect, 210f, 120f, false, paint);
+        rect.set(0.14f, 0.40f, 0.86f, 0.87f);
+        canvas.drawRoundRect(rect, 0.10f, 0.10f, paint);
+        canvas.drawLine(0.31f, 0.40f, 0.21f, 0.14f, paint);
+
+        paint.setStyle(Paint.Style.FILL);
+        canvas.drawCircle(0.36f, 0.635f, 0.095f, paint);
+
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(0.065f);
+        canvas.drawLine(0.56f, 0.555f, 0.74f, 0.555f, paint);
+        canvas.drawLine(0.56f, 0.635f, 0.74f, 0.635f, paint);
+        canvas.drawLine(0.56f, 0.715f, 0.74f, 0.715f, paint);
     }
 
     private void drawRotate(Canvas canvas) {
@@ -232,5 +246,14 @@ final class IconView extends View {
         path.lineTo(0.84f, 0.82f);
         path.close();
         canvas.drawPath(path, paint);
+    }
+
+    private void drawChevron(Canvas canvas, boolean up) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(0.10f);
+        float top = up ? 0.64f : 0.36f;
+        float bottom = up ? 0.36f : 0.64f;
+        canvas.drawLine(0.22f, top, 0.50f, bottom, paint);
+        canvas.drawLine(0.78f, top, 0.50f, bottom, paint);
     }
 }

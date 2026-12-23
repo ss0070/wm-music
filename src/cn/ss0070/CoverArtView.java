@@ -30,6 +30,7 @@ final class CoverArtView extends View {
 
     CoverArtView(Context context) {
         super(context);
+        setLayerType(LAYER_TYPE_SOFTWARE, null);
         setContentDescription("专辑封面");
         strokePaint.setStyle(Paint.Style.STROKE);
     }

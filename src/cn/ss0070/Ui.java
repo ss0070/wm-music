@@ -34,19 +34,26 @@ final class Ui {
 
     static final int RIPPLE = 0x40FFFFFF;
 
+    private static final float LAYOUT_SCALE = 1.5f;
+    private static final float TEXT_SCALE = 1.3f;
+
     private Ui() {
     }
 
     static int dp(Context context, float value) {
         return Math.round(TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_DIP, value,
+                TypedValue.COMPLEX_UNIT_DIP, value * LAYOUT_SCALE,
                 context.getResources().getDisplayMetrics()));
     }
 
     static float sp(Context context, float value) {
         return TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP, value,
+                TypedValue.COMPLEX_UNIT_SP, value * LAYOUT_SCALE * TEXT_SCALE,
                 context.getResources().getDisplayMetrics());
+    }
+
+    static void textSize(TextView view, Context context, float sizeSp) {
+        view.setTextSize(TypedValue.COMPLEX_UNIT_PX, sp(context, sizeSp));
     }
 
     static Typeface regular() {
@@ -136,11 +143,22 @@ final class Ui {
         return drawable;
     }
 
+    static Drawable cardOpaque(Context context, float radiusDp) {
+        float radiusPx = dp(context, radiusDp);
+        GradientDrawable drawable = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFF1D2740, 0xFF161F35});
+        drawable.setShape(GradientDrawable.RECTANGLE);
+        drawable.setCornerRadius(radiusPx);
+        drawable.setStroke(Math.max(1, dp(context, 1f)), CARD_STROKE);
+        return drawable;
+    }
+
     static TextView text(Context context, CharSequence content, float sizeSp,
                          int color, Typeface typeface) {
         TextView view = new TextView(context);
         view.setText(content);
-        view.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp);
+        textSize(view, context, sizeSp);
         view.setTextColor(color);
         if (typeface != null) {
             view.setTypeface(typeface);

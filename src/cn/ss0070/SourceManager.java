@@ -16,6 +16,8 @@ public final class SourceManager implements MediaSource.Listener {
         void onNowPlaying(NowPlaying state);
 
         void onLocalLibraryChanged(List<LocalSource.Track> tracks, String status);
+
+        void onRadioState(RadioState state);
     }
 
     private final Context context;
@@ -52,10 +54,18 @@ public final class SourceManager implements MediaSource.Listener {
         this.audioManager = (AudioManager) this.context.getSystemService(Context.AUDIO_SERVICE);
         this.bluetooth = new BluetoothSource(this.context, mainHandler, workerHandler);
         this.local = new LocalSource(this.context, mainHandler, workerHandler);
-        this.radio = new RadioSource();
+        this.radio = new RadioSource(this.context, mainHandler, workerHandler);
         bluetooth.setListener(this);
         local.setListener(this);
         radio.setListener(this);
+        radio.setStateListener(new RadioSource.StateListener() {
+            @Override
+            public void onRadioState(RadioState state) {
+                if (listener != null) {
+                    listener.onRadioState(state);
+                }
+            }
+        });
         local.setLibraryListener(new LocalSource.LibraryListener() {
             @Override
             public void onLibraryChanged(List<LocalSource.Track> tracks, String status) {
@@ -191,6 +201,34 @@ public final class SourceManager implements MediaSource.Listener {
 
     void rescanLocal() {
         local.rescan();
+    }
+
+    RadioState getRadioState() {
+        return radio.getState();
+    }
+
+    void tuneRadio(int freq) {
+        if (activeType == SourceType.RADIO) {
+            radio.tune(freq);
+        }
+    }
+
+    void setRadioBand(int band) {
+        if (activeType == SourceType.RADIO) {
+            radio.setBand(band);
+        }
+    }
+
+    void toggleRadioScan() {
+        if (activeType == SourceType.RADIO) {
+            radio.toggleScan();
+        }
+    }
+
+    void radioStep(int direction) {
+        if (activeType == SourceType.RADIO) {
+            radio.step(direction);
+        }
     }
 
     List<LocalSource.Track> getLocalTracks() {
