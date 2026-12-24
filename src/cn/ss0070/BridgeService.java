@@ -64,6 +64,7 @@ public class BridgeService extends Service {
     private Handler workerHandler;
     private SourceManager sourceManager;
     private H2MediaNotifier h2Notifier;
+    private ClusterController clusterController;
 
     private MediaSession session;
     private UiListener uiListener;
@@ -105,6 +106,9 @@ public class BridgeService extends Service {
                 h2Notifier.reset();
                 resetSessionForSourceSwitch();
                 currentState = new NowPlaying(source);
+                if (clusterController != null) {
+                    clusterController.update(currentState);
+                }
                 if (uiListener != null) {
                     uiListener.onSourceChanged(source);
                     uiListener.onNowPlaying(currentState);
@@ -132,6 +136,23 @@ public class BridgeService extends Service {
             }
         });
         createMediaSession();
+        clusterController = new ClusterController(this, mainHandler, new ClusterController.ControlListener() {
+            @Override
+            public void onPrevious() {
+                previous();
+            }
+
+            @Override
+            public void onPlayPause() {
+                togglePlayPause();
+            }
+
+            @Override
+            public void onNext() {
+                next();
+            }
+        });
+        clusterController.start();
     }
 
     private void createMediaSession() {
@@ -141,6 +162,7 @@ public class BridgeService extends Service {
         session.setCallback(new MediaSession.Callback() {
             @Override
             public void onPlay() {
+                Log.d(TAG, "MediaSession.onPlay");
                 if (sourceManager != null) {
                     sourceManager.play();
                 }
@@ -148,6 +170,7 @@ public class BridgeService extends Service {
 
             @Override
             public void onPause() {
+                Log.d(TAG, "MediaSession.onPause");
                 if (sourceManager != null) {
                     sourceManager.pause();
                 }
@@ -155,6 +178,7 @@ public class BridgeService extends Service {
 
             @Override
             public void onStop() {
+                Log.d(TAG, "MediaSession.onStop");
                 if (sourceManager != null) {
                     sourceManager.stop();
                 }
@@ -162,6 +186,7 @@ public class BridgeService extends Service {
 
             @Override
             public void onSkipToNext() {
+                Log.d(TAG, "MediaSession.onSkipToNext");
                 if (sourceManager != null) {
                     sourceManager.next();
                 }
@@ -169,6 +194,7 @@ public class BridgeService extends Service {
 
             @Override
             public void onSkipToPrevious() {
+                Log.d(TAG, "MediaSession.onSkipToPrevious");
                 if (sourceManager != null) {
                     sourceManager.previous();
                 }
@@ -176,6 +202,7 @@ public class BridgeService extends Service {
 
             @Override
             public void onSeekTo(long pos) {
+                Log.d(TAG, "MediaSession.onSeekTo " + pos);
                 if (sourceManager != null) {
                     sourceManager.seek(pos);
                 }
@@ -188,6 +215,7 @@ public class BridgeService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         ensureForeground();
         String action = intent != null ? intent.getAction() : null;
+        Log.d(TAG, "onStartCommand action=" + action);
         if (!sourceInitialized) {
             sourceInitialized = true;
             if (ACTION_SWITCH_BLUETOOTH.equals(action)) {
@@ -223,6 +251,10 @@ public class BridgeService extends Service {
 
     @Override
     public void onDestroy() {
+        if (clusterController != null) {
+            clusterController.destroy();
+            clusterController = null;
+        }
         if (sourceManager != null) {
             sourceManager.destroy();
         }
@@ -303,6 +335,19 @@ public class BridgeService extends Service {
         }
     }
 
+    private void togglePlayPause() {
+        if (sourceManager == null) {
+            return;
+        }
+        boolean playing = currentState != null && currentState.playing;
+        Log.d(TAG, "cluster togglePlayPause playing=" + playing);
+        if (playing) {
+            sourceManager.pause();
+        } else {
+            sourceManager.play();
+        }
+    }
+
     public boolean playLocalTrack(int index) {
         return sourceManager != null && sourceManager.playLocalTrack(index);
     }
@@ -342,6 +387,9 @@ public class BridgeService extends Service {
             return;
         }
         currentState = state;
+        if (clusterController != null) {
+            clusterController.update(state);
+        }
         if (uiListener != null) {
             uiListener.onNowPlaying(state);
         }
@@ -405,7 +453,7 @@ public class BridgeService extends Service {
             session.setMetadata(new MediaMetadata.Builder().build());
             publishPlaybackState(PlaybackState.STATE_STOPPED, false, 0);
         }
-        publishNotification("音乐桥接", "正在切换音源…", false);
+        publishNotification("车载音乐", "正在切换音源…", false);
     }
 
     private void showWaiting(SourceType source, String text) {
@@ -430,7 +478,7 @@ public class BridgeService extends Service {
                 h2Notifier.reset();
             }
         }
-        publishNotification("音乐桥接", text, false);
+        publishNotification("车载音乐", text, false);
     }
 
     private void publishMetadata(String title, String artist, String album, long durationMs) {
@@ -486,10 +534,10 @@ public class BridgeService extends Service {
         if (foregroundStarted) {
             return;
         }
-        Notification notification = buildNotification("音乐桥接", "正在启动…", false);
+        Notification notification = buildNotification("车载音乐", "正在启动…", false);
         startForeground(NOTIFICATION_ID, notification);
         foregroundStarted = true;
-        lastNotifTitle = "音乐桥接";
+        lastNotifTitle = "车载音乐";
         lastNotifText = "正在启动…";
         lastNotifPlaying = false;
     }

@@ -11,6 +11,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -45,7 +46,6 @@ public class MainActivity extends Activity {
 
     private static final String UI_PREFS = "player_ui_prefs";
     private static final String PREF_ORIENTATION = "orientation_mode";
-    private static final String PREF_LYRICS_COLLAPSED = "lyrics_collapsed";
     private static final String PREF_PLAYLIST_COLLAPSED = "playlist_collapsed";
     private static final int ORIENT_AUTO = 0;
     private static final int ORIENT_LANDSCAPE = 1;
@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
     private boolean pendingLocalActivation;
     private boolean seeking;
     private boolean landscape;
-    private boolean lyricsCollapsed;
+    private boolean portraitLyricsVisible;
     private boolean playlistCollapsed;
     private int orientationMode = ORIENT_AUTO;
     private int lastConfigOrientation = Configuration.ORIENTATION_PORTRAIT;
@@ -93,14 +93,16 @@ public class MainActivity extends Activity {
     private FrameLayout playButton;
     private IconView playIcon;
     private LyricsView lyricsView;
+    private FrameLayout portraitMediaStage;
+    private FrameLayout portraitLyricsPanel;
+    private LinearLayout portraitNowBlock;
+    private FrameLayout.LayoutParams portraitNowLp;
+    private LinearLayout landscapeNowBlock;
+    private LinearLayout landscapeLyricsCard;
+    private LinearLayout.LayoutParams landscapeNowLp;
+    private LinearLayout.LayoutParams landscapeLyricsLp;
     private TextView lyricsTagView;
     private LinearLayout cardsContainer;
-    private LinearLayout lyricsCard;
-    private View lyricsHeader;
-    private View lyricsBody;
-    private View lyricsToggleButton;
-    private TextView lyricsToggleLabel;
-    private IconView lyricsToggleIcon;
     private LinearLayout playlistCard;
     private View playlistBody;
     private View playlistToggleButton;
@@ -158,6 +160,8 @@ public class MainActivity extends Activity {
             if (coverView != null) {
                 coverView.setArtworkUrl("");
             }
+            portraitLyricsVisible = false;
+            updatePortraitMediaVisibility();
             updateSourceUi();
             updateLyricsTag();
             if (nowTitle != null) {
@@ -194,7 +198,6 @@ public class MainActivity extends Activity {
         getWindow().setNavigationBarColor(0xFF0C1324);
         SharedPreferences uiPrefs = getSharedPreferences(UI_PREFS, MODE_PRIVATE);
         orientationMode = uiPrefs.getInt(PREF_ORIENTATION, ORIENT_AUTO);
-        lyricsCollapsed = uiPrefs.getBoolean(PREF_LYRICS_COLLAPSED, true);
         playlistCollapsed = uiPrefs.getBoolean(PREF_PLAYLIST_COLLAPSED, true);
         Configuration config = getResources().getConfiguration();
         lastConfigOrientation = config.orientation;
@@ -507,7 +510,7 @@ public class MainActivity extends Activity {
             return brand;
         }
 
-        TextView brandText = Ui.text(this, "车载音乐桥接",
+        TextView brandText = Ui.text(this, "车载音乐",
                 landscape ? 18f : 17f, Ui.TEXT_PRIMARY, Ui.medium());
         Ui.singleLine(brandText);
         LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
@@ -593,19 +596,32 @@ public class MainActivity extends Activity {
 
     private View buildPlayerRoot() {
         cardsContainer = null;
+        coverView = null;
+        lyricsView = null;
+        portraitMediaStage = null;
+        portraitLyricsPanel = null;
+        portraitNowBlock = null;
+        portraitNowLp = null;
+        landscapeNowBlock = null;
+        landscapeLyricsCard = null;
+        landscapeNowLp = null;
+        landscapeLyricsLp = null;
         if (landscape) {
             LinearLayout root = new LinearLayout(this);
             root.setOrientation(LinearLayout.HORIZONTAL);
             int coverSize = computeCoverSize(true);
             LinearLayout nowBlock = buildNowPlayingBlock(true, coverSize);
-            root.addView(nowBlock, new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 0.30f));
+            landscapeNowBlock = nowBlock;
+            landscapeNowLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 0.30f);
+            root.addView(nowBlock, landscapeNowLp);
 
-            LinearLayout lyricsCard = buildLyricsCard(true);
-            LinearLayout.LayoutParams lyricsLp = new LinearLayout.LayoutParams(
+            LinearLayout lyricsCard = buildLyricsCard();
+            landscapeLyricsCard = lyricsCard;
+            landscapeLyricsLp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.MATCH_PARENT, 0.33f);
-            lyricsLp.leftMargin = Ui.dp(this, 14f);
-            root.addView(lyricsCard, lyricsLp);
+            landscapeLyricsLp.leftMargin = Ui.dp(this, 14f);
+            root.addView(lyricsCard, landscapeLyricsLp);
 
             LinearLayout playlistCard = buildPlaylistCard(true);
             LinearLayout.LayoutParams playlistLp = new LinearLayout.LayoutParams(
@@ -618,10 +634,26 @@ public class MainActivity extends Activity {
         FrameLayout root = new FrameLayout(this);
         int coverSize = computeCoverSize(false);
         LinearLayout nowBlock = buildNowPlayingBlock(false, coverSize);
-        FrameLayout.LayoutParams nowLp = new FrameLayout.LayoutParams(
+        portraitNowBlock = nowBlock;
+        portraitNowLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        nowLp.bottomMargin = Ui.dp(this, 128f);
-        root.addView(nowBlock, nowLp);
+        portraitNowLp.bottomMargin = Ui.dp(this, 128f);
+        root.addView(nowBlock, portraitNowLp);
+
+        FrameLayout lyricsPanel = buildPortraitLyricsPanel();
+        root.addView(lyricsPanel, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, coverSize));
+        if (nowTitle != null) {
+            View.OnLayoutChangeListener lyricsBoundsListener = new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(View v, int left, int top, int right, int bottom,
+                                           int oldLeft, int oldTop, int oldRight, int oldBottom) {
+                    schedulePortraitLyricsBoundsUpdate();
+                }
+            };
+            nowTitle.addOnLayoutChangeListener(lyricsBoundsListener);
+            nowBlock.addOnLayoutChangeListener(lyricsBoundsListener);
+        }
 
         cardsContainer = new LinearLayout(this);
         cardsContainer.setOrientation(LinearLayout.VERTICAL);
@@ -631,15 +663,9 @@ public class MainActivity extends Activity {
                 Gravity.BOTTOM);
         root.addView(cardsContainer, cardsLp);
 
-        LinearLayout lyricsCard = buildLyricsCard(false);
-        cardsContainer.addView(lyricsCard, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
         LinearLayout playlistCard = buildPlaylistCard(false);
-        LinearLayout.LayoutParams playlistLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        playlistLp.topMargin = Ui.dp(this, 10f);
-        cardsContainer.addView(playlistCard, playlistLp);
+        cardsContainer.addView(playlistCard, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         return root;
     }
 
@@ -662,8 +688,13 @@ public class MainActivity extends Activity {
         block.setOrientation(LinearLayout.VERTICAL);
         block.setGravity(Gravity.CENTER);
 
-        coverView = new CoverArtView(this);
-        block.addView(coverView, new LinearLayout.LayoutParams(coverSize, coverSize));
+        if (isLandscape) {
+            coverView = new CoverArtView(this);
+            block.addView(coverView, new LinearLayout.LayoutParams(coverSize, coverSize));
+        } else {
+            FrameLayout stage = buildPortraitMediaStage(coverSize);
+            block.addView(stage, new LinearLayout.LayoutParams(coverSize, coverSize));
+        }
 
         int textGravity = Gravity.CENTER_HORIZONTAL;
         nowTitle = Ui.text(this, "未在播放", isLandscape ? 21f : 24f,
@@ -709,6 +740,121 @@ public class MainActivity extends Activity {
         controlsLp.topMargin = Ui.dp(this, isLandscape ? 4f : 10f);
         block.addView(controls, controlsLp);
         return block;
+    }
+
+    private FrameLayout buildPortraitMediaStage(int coverSize) {
+        FrameLayout stage = new FrameLayout(this);
+        stage.setClickable(true);
+        stage.setFocusable(true);
+        float inset = coverSize * 0.055f;
+        float radius = coverSize * 0.89f * 0.075f;
+        stage.setForeground(Ui.ripple(this, Ui.rounded(0x00000000, radius), radius, false));
+        stage.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                portraitLyricsVisible = !portraitLyricsVisible;
+                updatePortraitMediaVisibility();
+            }
+        });
+        portraitMediaStage = stage;
+
+        coverView = new CoverArtView(this);
+        stage.addView(coverView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        updatePortraitMediaVisibility();
+        return stage;
+    }
+
+    private FrameLayout buildPortraitLyricsPanel() {
+        FrameLayout panel = new FrameLayout(this);
+        panel.setClickable(true);
+        panel.setFocusable(true);
+        panel.setContentDescription("歌词，点击显示专辑封面");
+        float radius = Ui.dp(this, 20f);
+        GradientDrawable panelBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFF1B2540, 0xFF141D33});
+        panelBg.setShape(GradientDrawable.RECTANGLE);
+        panelBg.setCornerRadius(radius);
+        panelBg.setStroke(Math.max(1, Math.round(Ui.dp(this, 0.7f))), 0x55A8D4FF);
+        panel.setBackground(panelBg);
+        panel.setForeground(Ui.ripple(this, Ui.rounded(0x00000000, radius), radius, false));
+        panel.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                portraitLyricsVisible = false;
+                updatePortraitMediaVisibility();
+            }
+        });
+        portraitLyricsPanel = panel;
+
+        lyricsView = new LyricsView(this);
+        lyricsView.setCompact(false);
+        lyricsView.setLarge(true);
+        FrameLayout.LayoutParams lyricsLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        int inner = Ui.dp(this, 12f);
+        lyricsLp.setMargins(inner, inner, inner, inner);
+        panel.addView(lyricsView, lyricsLp);
+
+        panel.setVisibility(portraitLyricsVisible ? View.VISIBLE : View.GONE);
+        return panel;
+    }
+
+    private void updatePortraitMediaVisibility() {
+        if (portraitLyricsVisible) {
+            updatePortraitLyricsBounds();
+            schedulePortraitLyricsBoundsUpdate();
+        }
+        if (coverView != null) {
+            coverView.setVisibility(portraitLyricsVisible ? View.GONE : View.VISIBLE);
+        }
+        if (portraitLyricsPanel != null) {
+            portraitLyricsPanel.setVisibility(portraitLyricsVisible ? View.VISIBLE : View.GONE);
+        }
+        if (portraitMediaStage != null) {
+            portraitMediaStage.setContentDescription(portraitLyricsVisible
+                    ? "歌词，点击显示专辑封面"
+                    : "专辑封面，点击显示歌词");
+        }
+    }
+
+    private void schedulePortraitLyricsBoundsUpdate() {
+        if (landscape || portraitLyricsPanel == null || playerRoot == null) {
+            return;
+        }
+        final View root = playerRoot;
+        root.post(new Runnable() {
+            @Override
+            public void run() {
+                if (!landscape && portraitLyricsPanel != null && playerRoot == root) {
+                    updatePortraitLyricsBounds();
+                }
+            }
+        });
+    }
+
+    private void updatePortraitLyricsBounds() {
+        if (landscape || portraitLyricsPanel == null || !(playerRoot instanceof ViewGroup)
+                || nowTitle == null) {
+            return;
+        }
+        Rect rect = new Rect();
+        ((ViewGroup) playerRoot).offsetDescendantRectToMyCoords(nowTitle, rect);
+        if (rect.top <= 0) {
+            return;
+        }
+        int height = Math.max(Ui.dp(this, 160f), rect.top - Ui.dp(this, 8f));
+        ViewGroup.LayoutParams current = portraitLyricsPanel.getLayoutParams();
+        if (!(current instanceof FrameLayout.LayoutParams)) {
+            return;
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) current;
+        if (lp.height != height) {
+            lp.height = height;
+            portraitLyricsPanel.setLayoutParams(lp);
+        }
     }
 
     private SeekControlView buildSeekBar() {
@@ -828,29 +974,21 @@ public class MainActivity extends Activity {
         return button;
     }
 
-    private LinearLayout buildLyricsCard(boolean isLandscape) {
+    private LinearLayout buildLyricsCard() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setBackground(isLandscape ? Ui.card(this, 20f) : Ui.cardOpaque(this, 20f));
-        if (!isLandscape) {
-            card.setClickable(true);
-        }
+        card.setBackground(Ui.card(this, 20f));
         card.setPadding(
-                Ui.dp(this, isLandscape ? 18f : 14f),
-                Ui.dp(this, isLandscape ? 16f : 12f),
-                Ui.dp(this, isLandscape ? 18f : 14f),
-                Ui.dp(this, isLandscape ? 12f : 10f));
-        lyricsToggleButton = null;
-        lyricsToggleLabel = null;
-        lyricsToggleIcon = null;
-        lyricsCard = card;
+                Ui.dp(this, 18f),
+                Ui.dp(this, 16f),
+                Ui.dp(this, 18f),
+                Ui.dp(this, 12f));
 
         LinearLayout header = new LinearLayout(this);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView title = Ui.text(this, "歌词", isLandscape ? 16f : 15f,
-                Ui.TEXT_PRIMARY, Ui.medium());
+        TextView title = Ui.text(this, "歌词", 16f, Ui.TEXT_PRIMARY, Ui.medium());
         Ui.singleLine(title);
         header.addView(title, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -862,29 +1000,11 @@ public class MainActivity extends Activity {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         tagLp.leftMargin = Ui.dp(this, 10f);
         header.addView(lyricsTagView, tagLp);
-        if (!isLandscape) {
-            header.setClickable(true);
-            header.setFocusable(true);
-            header.setBackground(Ui.rippleRound(this, 0, 0, 12f, 0f));
-            header.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    toggleCollapse(true);
-                }
-            });
-            LinearLayout toggle = buildCollapseToggle(true);
-            LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34f));
-            toggleLp.leftMargin = Ui.dp(this, 8f);
-            header.addView(toggle, toggleLp);
-        }
-        lyricsHeader = header;
         card.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         lyricsView = new LyricsView(this);
-        lyricsView.setCompact(!isLandscape);
-        lyricsBody = lyricsView;
+        lyricsView.setCompact(false);
         LinearLayout.LayoutParams lyricsLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         lyricsLp.topMargin = Ui.dp(this, 6f);
@@ -1013,10 +1133,10 @@ public class MainActivity extends Activity {
             titleBox.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    toggleCollapse(false);
+                    togglePlaylistCollapse();
                 }
             });
-            LinearLayout toggle = buildCollapseToggle(false);
+            LinearLayout toggle = buildPlaylistToggle();
             LinearLayout.LayoutParams toggleLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34f));
             toggleLp.leftMargin = Ui.dp(this, 6f);
@@ -1060,7 +1180,7 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    private LinearLayout buildCollapseToggle(final boolean isLyrics) {
+    private LinearLayout buildPlaylistToggle() {
         LinearLayout button = new LinearLayout(this);
         button.setOrientation(LinearLayout.HORIZONTAL);
         button.setGravity(Gravity.CENTER);
@@ -1082,84 +1202,43 @@ public class MainActivity extends Activity {
         iconLp.leftMargin = Ui.dp(this, 3f);
         button.addView(icon, iconLp);
 
-        if (isLyrics) {
-            lyricsToggleButton = button;
-            lyricsToggleLabel = label;
-            lyricsToggleIcon = icon;
-        } else {
-            playlistToggleButton = button;
-            playlistToggleLabel = label;
-            playlistToggleIcon = icon;
-        }
+        playlistToggleButton = button;
+        playlistToggleLabel = label;
+        playlistToggleIcon = icon;
         button.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                toggleCollapse(isLyrics);
+                togglePlaylistCollapse();
             }
         });
         return button;
     }
 
-    private void toggleCollapse(boolean isLyrics) {
+    private void togglePlaylistCollapse() {
         if (landscape) {
             return;
         }
-        if (isLyrics) {
-            lyricsCollapsed = !lyricsCollapsed;
-        } else {
-            playlistCollapsed = !playlistCollapsed;
-        }
+        playlistCollapsed = !playlistCollapsed;
         getSharedPreferences(UI_PREFS, MODE_PRIVATE)
                 .edit()
-                .putBoolean(PREF_LYRICS_COLLAPSED, lyricsCollapsed)
                 .putBoolean(PREF_PLAYLIST_COLLAPSED, playlistCollapsed)
                 .apply();
         updateCollapseUi();
     }
 
     private void updateCollapseUi() {
-        if (landscape || cardsContainer == null || lyricsCard == null || playlistCard == null) {
+        if (landscape || cardsContainer == null || playlistCard == null) {
             return;
         }
-        boolean anyExpanded = !lyricsCollapsed || !playlistCollapsed;
         FrameLayout.LayoutParams cardsLp =
                 (FrameLayout.LayoutParams) cardsContainer.getLayoutParams();
-        cardsLp.height = anyExpanded
-                ? ViewGroup.LayoutParams.MATCH_PARENT
-                : ViewGroup.LayoutParams.WRAP_CONTENT;
+        cardsLp.height = playlistCollapsed
+                ? ViewGroup.LayoutParams.WRAP_CONTENT
+                : ViewGroup.LayoutParams.MATCH_PARENT;
         cardsContainer.setLayoutParams(cardsLp);
 
-        boolean playlistFirst = lyricsCollapsed && !playlistCollapsed;
-        if (playlistFirst) {
-            if (cardsContainer.getChildAt(0) != playlistCard) {
-                cardsContainer.removeView(lyricsCard);
-                cardsContainer.addView(lyricsCard);
-            }
-            applyCardCollapse(playlistCard, playlistBody, playlistCollapsed, 0);
-            applyCardCollapse(lyricsCard, lyricsBody, lyricsCollapsed, 1);
-        } else {
-            if (cardsContainer.getChildAt(0) != lyricsCard) {
-                cardsContainer.removeView(lyricsCard);
-                cardsContainer.addView(lyricsCard, 0);
-            }
-            applyCardCollapse(lyricsCard, lyricsBody, lyricsCollapsed, 0);
-            applyCardCollapse(playlistCard, playlistBody, playlistCollapsed, 1);
-        }
+        applyCardCollapse(playlistCard, playlistBody, playlistCollapsed, 0);
 
-        if (lyricsToggleLabel != null) {
-            lyricsToggleLabel.setText(lyricsCollapsed ? "展开" : "收起");
-        }
-        if (lyricsToggleIcon != null) {
-            lyricsToggleIcon.setIcon(lyricsCollapsed
-                    ? IconView.CHEVRON_DOWN : IconView.CHEVRON_UP);
-        }
-        if (lyricsToggleButton != null) {
-            lyricsToggleButton.setContentDescription(lyricsCollapsed ? "展开歌词" : "收起歌词");
-        }
-        if (lyricsHeader != null) {
-            lyricsHeader.setContentDescription(lyricsCollapsed
-                    ? "歌词已折叠，点击展开" : "歌词已展开，点击收起");
-        }
         if (playlistToggleLabel != null) {
             playlistToggleLabel.setText(playlistCollapsed ? "展开" : "收起");
         }
@@ -1221,13 +1300,6 @@ public class MainActivity extends Activity {
             }
 
             @Override
-            public void onBandSelected(int band) {
-                if (service != null) {
-                    service.setRadioBand(band);
-                }
-            }
-
-            @Override
             public void onStep(int direction) {
                 if (service != null) {
                     service.radioStep(direction);
@@ -1277,6 +1349,37 @@ public class MainActivity extends Activity {
             radioPanel.setVisibility(radio ? View.VISIBLE : View.GONE);
             if (radio) {
                 radioPanel.update(radioState);
+            }
+        }
+        updatePlaylistVisibility();
+    }
+
+    private void updatePlaylistVisibility() {
+        boolean showPlaylist = activeSource == SourceType.LOCAL;
+        if (landscape) {
+            if (playlistCard != null) {
+                playlistCard.setVisibility(showPlaylist ? View.VISIBLE : View.GONE);
+            }
+            if (landscapeNowLp != null && landscapeLyricsLp != null) {
+                landscapeNowLp.weight = showPlaylist ? 0.30f : 0.38f;
+                landscapeLyricsLp.weight = showPlaylist ? 0.33f : 0.62f;
+                if (landscapeNowBlock != null) {
+                    landscapeNowBlock.setLayoutParams(landscapeNowLp);
+                }
+                if (landscapeLyricsCard != null) {
+                    landscapeLyricsCard.setLayoutParams(landscapeLyricsLp);
+                }
+            }
+        } else {
+            if (cardsContainer != null) {
+                cardsContainer.setVisibility(showPlaylist ? View.VISIBLE : View.GONE);
+            }
+            int bottomMargin = Ui.dp(this, showPlaylist ? 128f : 12f);
+            if (portraitNowLp != null) {
+                portraitNowLp.bottomMargin = bottomMargin;
+                if (portraitNowBlock != null) {
+                    portraitNowBlock.setLayoutParams(portraitNowLp);
+                }
             }
         }
     }

@@ -37,6 +37,8 @@ public final class SourceManager implements MediaSource.Listener {
             new AudioManager.OnAudioFocusChangeListener() {
                 @Override
                 public void onAudioFocusChange(int focusChange) {
+                    Log.d(TAG, "focusChange=" + focusChange + " active=" + activeType
+                            + " held=" + audioFocusHeld);
                     if (focusChange == AudioManager.AUDIOFOCUS_LOSS
                             || focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
                         audioFocusHeld = false;
@@ -94,9 +96,10 @@ public final class SourceManager implements MediaSource.Listener {
             }
             return;
         }
+        Log.d(TAG, "setActiveSource " + activeType + " -> " + type + " switchOem=" + switchOem);
         if (active != null) {
             active.deactivate();
-            if (activeType == SourceType.LOCAL) {
+            if (activeType == SourceType.LOCAL || activeType == SourceType.RADIO) {
                 abandonAudioFocus();
             }
         }
@@ -127,6 +130,7 @@ public final class SourceManager implements MediaSource.Listener {
         if (active == null) {
             return;
         }
+        Log.d(TAG, "source play type=" + activeType);
         if (activeType == SourceType.LOCAL) {
             if (!requestAudioFocus()) {
                 Log.w(TAG, "Audio focus denied for local playback");
@@ -142,19 +146,21 @@ public final class SourceManager implements MediaSource.Listener {
     }
 
     void pause() {
+        Log.d(TAG, "source pause type=" + activeType);
         if (active != null) {
             active.pause();
         }
-        if (activeType == SourceType.LOCAL) {
+        if (activeType == SourceType.LOCAL || activeType == SourceType.RADIO) {
             abandonAudioFocus();
         }
     }
 
     void stop() {
+        Log.d(TAG, "source stop type=" + activeType);
         if (active != null) {
             active.stop();
         }
-        if (activeType == SourceType.LOCAL) {
+        if (activeType == SourceType.LOCAL || activeType == SourceType.RADIO) {
             abandonAudioFocus();
         }
     }
@@ -280,6 +286,7 @@ public final class SourceManager implements MediaSource.Listener {
                 AudioManager.STREAM_MUSIC,
                 AudioManager.AUDIOFOCUS_GAIN);
         audioFocusHeld = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED;
+        Log.d(TAG, "requestAudioFocus result=" + result + " active=" + activeType);
         return audioFocusHeld;
     }
 
@@ -289,5 +296,6 @@ public final class SourceManager implements MediaSource.Listener {
         }
         audioFocusHeld = false;
         audioManager.abandonAudioFocus(focusChangeListener);
+        Log.d(TAG, "abandonAudioFocus active=" + activeType);
     }
 }

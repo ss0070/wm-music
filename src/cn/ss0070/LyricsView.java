@@ -48,6 +48,7 @@ final class LyricsView extends View {
     private final List<DrawLine> drawLines = new ArrayList<>();
 
     private boolean compact;
+    private boolean large;
     private int activeIndex = -1;
     private long lastPositionMs;
     private long durationMs;
@@ -86,12 +87,23 @@ final class LyricsView extends View {
         invalidate();
     }
 
+    void setLarge(boolean large) {
+        if (this.large == large) {
+            return;
+        }
+        this.large = large;
+        applyTextSizes();
+        geometryDirty = true;
+        rebuildGeometry(false);
+        invalidate();
+    }
+
     private void applyTextSizes() {
         Context context = getContext();
-        activePaint.setTextSize(Ui.sp(context, compact ? 14.5f : 16f));
-        inactivePaint.setTextSize(Ui.sp(context, compact ? 11.5f : 13f));
-        placeholderTitlePaint.setTextSize(Ui.sp(context, compact ? 14f : 15f));
-        placeholderHintPaint.setTextSize(Ui.sp(context, compact ? 11f : 12f));
+        activePaint.setTextSize(Ui.sp(context, compact ? 14.5f : (large ? 22f : 16f)));
+        inactivePaint.setTextSize(Ui.sp(context, compact ? 11.5f : (large ? 17f : 13f)));
+        placeholderTitlePaint.setTextSize(Ui.sp(context, compact ? 14f : (large ? 20f : 15f)));
+        placeholderHintPaint.setTextSize(Ui.sp(context, compact ? 11f : (large ? 14f : 12f)));
     }
 
     void setLyricsBase64(String base64, long durationMs) {
@@ -265,10 +277,10 @@ final class LyricsView extends View {
         }
 
         Context context = getContext();
-        float padH = Ui.dp(context, compact ? 6f : 10f);
+        float padH = Ui.dp(context, compact ? 6f : (large ? 24f : 10f));
         float maxWidth = Math.max(1f, w - padH * 2f);
-        float gap = Ui.sp(context, compact ? 7f : 9f);
-        float activeGap = Ui.sp(context, compact ? 10f : 13f);
+        float gap = Ui.sp(context, compact ? 7f : (large ? 14f : 9f));
+        float activeGap = Ui.sp(context, compact ? 10f : (large ? 20f : 13f));
 
         float y = 0f;
         for (int i = 0; i < lines.size(); i++) {
@@ -303,7 +315,8 @@ final class LyricsView extends View {
         float maxScroll = Math.max(0f, topPad + contentHeight + bottomPad - viewportHeight);
         float target;
         if (hasActive) {
-            target = topPad + activeCenterY - viewportHeight * (compact ? 0.44f : 0.46f);
+            float centerRatio = compact ? 0.44f : (large ? 0.48f : 0.46f);
+            target = topPad + activeCenterY - viewportHeight * centerRatio;
         } else {
             target = topPad - viewportHeight * 0.20f;
         }
@@ -439,7 +452,7 @@ final class LyricsView extends View {
         placeholderTitlePaint.setColor(Ui.blendColor(Ui.TEXT_SECONDARY, 0.9f));
         canvas.drawText("暂无歌词", centerX, baseY, placeholderTitlePaint);
         placeholderHintPaint.setColor(Ui.TEXT_TERTIARY);
-        float hintY = baseY + Ui.dp(context, compact ? 22f : 26f);
+        float hintY = baseY + Ui.dp(context, compact ? 22f : (large ? 36f : 26f));
         String hint = "播放本地歌曲或带歌词的蓝牙音乐时显示";
         float maxWidth = w - Ui.dp(context, 24f);
         if (placeholderHintPaint.measureText(hint) <= maxWidth) {

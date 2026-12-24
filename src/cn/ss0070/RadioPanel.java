@@ -3,7 +3,6 @@ package cn.ss0070;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
-import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -29,8 +28,6 @@ final class RadioPanel extends LinearLayout {
 
         void onScanToggle();
 
-        void onBandSelected(int band);
-
         void onStep(int direction);
 
         void onStationSelected(int freq);
@@ -46,8 +43,6 @@ final class RadioPanel extends LinearLayout {
     private TextView metaView;
     private FrameLayout playButton;
     private IconView playIcon;
-    private TextView fmChip;
-    private TextView amChip;
     private TextView scanButton;
     private TextView listCountView;
     private TextView listEmptyView;
@@ -55,8 +50,6 @@ final class RadioPanel extends LinearLayout {
     private StationAdapter stationAdapter;
 
     private RadioState currentState;
-    private boolean lastFmActive;
-    private boolean lastAmActive;
     private boolean scanInitialized;
     private boolean lastScanActive;
     private String lastListKey = "";
@@ -149,7 +142,7 @@ final class RadioPanel extends LinearLayout {
         nameLp.topMargin = Ui.dp(ctx, landscape ? 4f : 4f);
         card.addView(stationNameView, nameLp);
 
-        metaView = Ui.text(ctx, "本地 FM / AM 收音", landscape ? 11f : 10.5f,
+        metaView = Ui.text(ctx, "本地 FM 收音", landscape ? 11f : 10.5f,
                 Ui.TEXT_SECONDARY, Ui.regular());
         metaView.setGravity(Gravity.CENTER);
         metaView.setMaxLines(2);
@@ -184,7 +177,7 @@ final class RadioPanel extends LinearLayout {
         playIcon.setIcon(IconView.PLAY);
         playIcon.setColor(Ui.DARK_TEXT);
         int iconSize = Math.round(playSize * 0.44f);
-        playButton.addView(playIcon, new LayoutParams(iconSize, iconSize, Gravity.CENTER));
+        playButton.addView(playIcon, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
         playButton.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -226,7 +219,7 @@ final class RadioPanel extends LinearLayout {
         icon.setIcon(iconType);
         icon.setColor(Ui.TEXT_PRIMARY);
         int iconSize = Math.round(size * 0.44f);
-        button.addView(icon, new LayoutParams(iconSize, iconSize, Gravity.CENTER));
+        button.addView(icon, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
         return button;
     }
 
@@ -238,48 +231,6 @@ final class RadioPanel extends LinearLayout {
         TextView title = Ui.text(ctx, "调谐控制", landscape ? 15f : 13.5f, Ui.TEXT_PRIMARY, Ui.medium());
         Ui.singleLine(title);
         card.addView(title, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-        if (landscape) {
-            TextView bandLabel = Ui.text(ctx, "波段", 11.5f, Ui.TEXT_SECONDARY, Ui.regular());
-            Ui.singleLine(bandLabel);
-            LayoutParams bandLabelLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-            bandLabelLp.topMargin = Ui.dp(ctx, 10f);
-            card.addView(bandLabel, bandLabelLp);
-        }
-
-        LinearLayout bandRow = new LinearLayout(ctx);
-        bandRow.setOrientation(HORIZONTAL);
-        int chipHeight = Ui.dp(ctx, landscape ? 38f : 32f);
-        fmChip = buildChip("FM");
-        fmChip.setContentDescription("切换到 FM 波段");
-        fmChip.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (callback != null) {
-                    callback.onBandSelected(0);
-                }
-            }
-        });
-        LayoutParams fmLp = new LayoutParams(0, chipHeight, 1f);
-        fmLp.rightMargin = Ui.dp(ctx, 5f);
-        bandRow.addView(fmChip, fmLp);
-
-        amChip = buildChip("AM");
-        amChip.setContentDescription("切换到 AM 波段");
-        amChip.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (callback != null) {
-                    callback.onBandSelected(1);
-                }
-            }
-        });
-        LayoutParams amLp = new LayoutParams(0, chipHeight, 1f);
-        amLp.leftMargin = Ui.dp(ctx, 5f);
-        bandRow.addView(amChip, amLp);
-        LayoutParams bandRowLp = new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
-        bandRowLp.topMargin = Ui.dp(ctx, landscape ? 5f : 6f);
-        card.addView(bandRow, bandRowLp);
 
         if (landscape) {
             TextView stepLabel = Ui.text(ctx, "微调频率", 11.5f, Ui.TEXT_SECONDARY, Ui.regular());
@@ -339,15 +290,6 @@ final class RadioPanel extends LinearLayout {
         scanLp.topMargin = Ui.dp(ctx, landscape ? 12f : 8f);
         card.addView(scanButton, scanLp);
         return card;
-    }
-
-    private TextView buildChip(String label) {
-        Context ctx = getContext();
-        TextView chip = Ui.text(ctx, label, landscape ? 13f : 13.5f, Ui.TEXT_SECONDARY, Ui.medium());
-        chip.setGravity(Gravity.CENTER);
-        chip.setClickable(true);
-        chip.setFocusable(true);
-        return chip;
     }
 
     private TextView buildActionButton(String label) {
@@ -421,7 +363,7 @@ final class RadioPanel extends LinearLayout {
             freqUnitView.setText("");
             String message = clean(state.message);
             stationNameView.setText(message.length() > 0 ? message : "正在连接广播服务…");
-            metaView.setText("本地 FM / AM 收音");
+            metaView.setText("本地 FM 收音");
         } else {
             bandBadge.setText(state.bandLabel());
             boolean hasFreq = state.freq > 0;
@@ -434,9 +376,6 @@ final class RadioPanel extends LinearLayout {
             stationNameView.setText(name);
             metaView.setText(buildMeta(state));
         }
-
-        updateChip(fmChip, connected && state.band == 0, true);
-        updateChip(amChip, connected && state.band == 1, false);
 
         boolean playing = state.isPlaying();
         playIcon.setIcon(playing ? IconView.PAUSE : IconView.PLAY);
@@ -482,35 +421,6 @@ final class RadioPanel extends LinearLayout {
             return "信号良好";
         }
         return "信号很强";
-    }
-
-    private void updateChip(TextView chip, boolean active, boolean fm) {
-        if (chip == null) {
-            return;
-        }
-        boolean changed;
-        if (fm) {
-            changed = lastFmActive != active || chip.getBackground() == null;
-            lastFmActive = active;
-        } else {
-            changed = lastAmActive != active || chip.getBackground() == null;
-            lastAmActive = active;
-        }
-        if (!changed) {
-            return;
-        }
-        Context ctx = getContext();
-        if (active) {
-            float radius = Ui.dp(ctx, 14f);
-            Drawable background = Ui.ripple(ctx,
-                    Ui.gradient(Ui.ACCENT, 0xFF4FB8F8, radius, GradientDrawable.Orientation.LEFT_RIGHT),
-                    radius, false);
-            chip.setBackground(background);
-            chip.setTextColor(Ui.DARK_TEXT);
-        } else {
-            chip.setBackground(Ui.rippleRound(ctx, 0x99151E33, 0x447C9CC7, 14f, 1f));
-            chip.setTextColor(Ui.TEXT_PRIMARY);
-        }
     }
 
     private void updateScanButton(boolean scanning) {

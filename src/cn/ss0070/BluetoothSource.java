@@ -399,23 +399,6 @@ public final class BluetoothSource implements MediaSource {
         String artworkUrl = clean(snapshot.artworkUrl);
         String mediaId = clean(snapshot.mediaId);
 
-        boolean trackChanged = !title.equals(currentTitle)
-                || !artist.equals(currentArtist)
-                || !album.equals(currentAlbum)
-                || !mediaId.equals(currentMediaId);
-        if (trackChanged) {
-            synchronized (progressLock) {
-                progressPositionMs = 0;
-                progressSeen = false;
-            }
-        }
-
-        currentTitle = title;
-        currentArtist = artist;
-        currentAlbum = album;
-        currentArtworkUrl = artworkUrl;
-        currentMediaId = mediaId;
-
         long durationMs = snapshot.durationMs > 0 ? snapshot.durationMs : 0;
         if (durationMs <= 0 && snapshot.stateDurationMs > 0) {
             durationMs = snapshot.stateDurationMs;
@@ -425,7 +408,29 @@ public final class BluetoothSource implements MediaSource {
                 durationMs = progressTotalMs;
             }
         }
-        currentDurationMs = Math.max(0, durationMs);
+        long newDurationMs = Math.max(0, durationMs);
+        // Some phone players (NetEase Cloud Music) send each lyric line as the title;
+        // only identity/duration changes mean a real track change so progress survives lyrics.
+        boolean sameTrack = hasTrack
+                && artist.equals(currentArtist)
+                && album.equals(currentAlbum)
+                && (newDurationMs <= 0 || currentDurationMs <= 0
+                        || Math.abs(newDurationMs - currentDurationMs) <= 1500);
+        boolean trackChanged = !sameTrack;
+        if (trackChanged) {
+            synchronized (progressLock) {
+                progressPositionMs = 0;
+                progressTotalMs = 0;
+                progressSeen = false;
+            }
+        }
+
+        currentTitle = title;
+        currentArtist = artist;
+        currentAlbum = album;
+        currentArtworkUrl = artworkUrl;
+        currentMediaId = mediaId;
+        currentDurationMs = newDurationMs;
 
         String playState = snapshot.playState == null ? "" : snapshot.playState;
         currentPlaying = "playing".equals(playState);
