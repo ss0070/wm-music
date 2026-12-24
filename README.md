@@ -2,26 +2,38 @@
 
 WM-Music 是面向威马 CQ1301 车机（Android 6.0.1，API 23）的音乐桥接与播放器应用，包名 `cn.ss0070`，应用名「车载音乐」，当前版本 **v5.0**。
 
-项目将原车蓝牙音乐、本地音乐统一到一个现代化播放器界面中，并通过 MediaSession、前台通知、原车 IVI 播放服务以及氢桌面 `MediaControlNotify` 通道，实现车机桌面组件显示、蓝牙音源切换和播放控制。
+项目将原车蓝牙音乐、本地音乐、原车本地广播统一到一个现代化播放器界面中，并通过 MediaSession、前台通知、原车 IVI 播放服务、氢桌面 `MediaControlNotify` 通道以及仪表盘（Display 1）卡片，实现车机桌面组件显示、蓝牙音源切换、播放控制和仪表盘展示。
 
 ## 功能特性
 
 ### 播放器界面（Midnight Glass）
 
 - 深色玻璃拟态风格界面，无 ActionBar，纯系统框架自定义 View 实现。
-- **横竖屏响应式布局**：横屏为「正在播放 / 歌词 / 播放列表」三栏；竖屏为上下堆叠卡片布局。
+- **横竖屏响应式布局**：
+  - 横屏为「正在播放 / 歌词 / 播放列表」三栏；蓝牙音乐自动隐藏播放列表并将剩余两栏拉伸，本地音乐保持三栏。
+  - 竖屏为上下堆叠布局，播放列表可展开/收起；蓝牙音乐隐藏播放列表让主播放区居中。
 - **横竖屏模式切换**：支持 `自动旋转`、`横屏`、`竖屏` 三种模式并持久化保存；自动模式通过 `OrientationEventListener` 监听方向变化，带 15° 回差和 650ms 防抖。
 - **封面显示**：本地歌曲支持内嵌封面、同目录封面图片；原车蓝牙封面支持 `file://`、`content://` 及 `http(s)://` 地址。封面异步加载，带内存 LRU 缓存与磁盘缓存，无封面时显示黑胶风格占位图。
-- **歌词同步**：支持 LRC 时间标签（含多时间标签）、纯文本歌词兜底，当前行高亮居中滚动、相邻行渐隐；无歌词时显示占位提示。
+- **歌词同步**：
+  - 支持 LRC 时间标签（含多时间标签）、纯文本歌词兜底，当前行高亮居中滚动、相邻行渐隐；无歌词时显示占位提示。
+  - 竖屏封面与歌词共用展示区：点击专辑封面显示歌词，点击歌词返回封面；歌词面板位于歌曲标题上方，不遮挡标题、进度条和播放控制，并使用更大字号充分利用空间。
+  - 横屏保留独立歌词卡片。
 - **本地播放列表**：支持按歌曲名/歌手搜索过滤、当前播放行高亮、播放动画指示；过滤后仍按原始列表索引播放。
-- **音源切换**：蓝牙音乐、本地音乐、本地广播三个入口；本地广播当前为「稍后上线」占位页。
+
+### 音源
+
+- **蓝牙音乐**：原车 IVI 音乐服务桥接。
+- **本地音乐**：MediaPlayer 本地播放与歌词/封面读取。
+- **本地广播**：原生 FM/AM 收音机控制。
+- **音源切换**：顶部标签可切换蓝牙音乐、本地音乐、本地广播。
 
 ### 蓝牙音乐桥接
 
 - 绑定原车 IVI 音乐服务 `com.ivi.musicplayer.service.MainService`，通过 `IMainService.playSongSheet("bluetooth_song_sheet")` 切入原车蓝牙音乐。
 - 通过 `OemPlayerClient` 访问 `content://com.ivi.musicplayer.services`，获取 `PLAYBACK` 服务，轮询播放状态并转发播放、暂停、上一曲、下一曲、Seek 等控制指令。
 - 支持原车蓝牙曲目信息、封面地址、进度同步；切换超时 8 秒。
-- 已预留 `NowPlaying.lyricsBase64` 歌词通道，但当前蓝牙源尚未填充蓝牙歌词数据，界面会显示占位提示；接入歌词来源后无需修改界面即可展示。
+- 针对网易云音乐通过标题发送歌词的行为，仅在歌手、专辑或时长变化时判定为真实切歌，避免标题歌词变化导致进度条归零。
+- 已预留 `NowPlaying.lyricsBase64` 歌词通道，当前蓝牙源尚未填充该数据，界面显示占位提示；网易云等 App 放在标题中的歌词可作为曲目标题展示。
 
 ### 本地音乐播放
 
@@ -31,10 +43,18 @@ WM-Music 是面向威马 CQ1301 车机（Android 6.0.1，API 23）的音乐桥�
 - 读取音频元数据与内嵌封面（含 FLAC、ID3 封面解析），自动匹配同目录同名 `.lrc` 歌词文件。
 - 播放进度 500ms 刷新，支持通知栏、MediaSession、界面三端控制。
 
-### 氢桌面与通知栏集成
+### 本地广播
+
+- 通过 Binder 直连原车 `com.yftech.RadioService`（`ILocalRadio`），支持开关收音机、静音/解除静音、调频、微调、自动搜台、FM/AM 波段切换以及电台列表点击调台。
+- 显示频率、台名、信号强度、立体声、弱信号及蓝牙通话/语音占用等状态提示。
+- 通过原车 `yf.sourceswitch`（`com.yftech.mainmanager.ISourceManager`）请求并保持 `RADIO` 音源，确保收音机声音走 FM 音频通道；停止或切换音源时释放。
+- 支持竖屏/横屏广播界面，电台列表持久展示，广播信息同步到 MediaSession、通知栏、氢桌面组件和仪表盘卡片。
+
+### 氢桌面、通知栏与仪表盘集成
 
 - `BridgeService` 为常驻前台服务，维护 MediaSession、MediaStyle 通知及通知栏控制按钮（上一曲 / 播放暂停 / 下一曲）。
-- 检测到氢桌面 `com.mcar.auto` 时，通过广播 `MediaControlNotify` 上报当前曲目、播放状态和进度；存在封面与歌词时发送 `musiclrc`。
+- 检测到氢桌面 `com.mcar.auto` 时，通过广播 `MediaControlNotify` 上报当前曲源、曲目、播放状态和进度；存在封面与歌词时发送 `musiclrc`。
+- **仪表盘卡片**：绑定 `com.wm.multidisplay/.server.MultiDisplayService`，在 Display 1（1920×480）创建 `Presentation` 卡片，注册自定义 CID `cn.ss0070.cluster`（优先级 189）。显示音源标签、专辑封面、歌曲/电台信息、播放进度和上一曲/播放暂停/下一曲控制；暂停或停止时隐藏卡片并交还原生卡片。
 - 记住上次使用的音源（`bridge_prefs`），开机/重新启动服务后自动恢复。
 - 提供独立的「蓝牙音乐」无界面启动入口（`BluetoothSwitchActivity`），点击后直接触发蓝牙音源切换并提示结果。
 
@@ -48,11 +68,13 @@ BridgeService（前台服务 + MediaSession + 通知）
    ├── SourceManager（音源切换 + 音频焦点）
    │   ├── BluetoothSource ── OemPlayerClient / IMainService（原车 IVI 播放器）
    │   ├── LocalSource（MediaPlayer + 扫描 + 封面/LRC）
-   │   └── RadioSource（本地广播占位）
-   └── H2MediaNotifier ── MediaControlNotify ── 氢桌面 com.mcar.auto
+   │   └── RadioSource ── RadioClient / ILocalRadio（原车广播服务）+ yf.sourceswitch
+   ├── H2MediaNotifier ── MediaControlNotify ── 氢桌面 com.mcar.auto
+   └── ClusterController ── MultiDisplayService / Presentation ── Display 1 仪表盘
+       └── ClusterCardView（自绘播放卡片）
 ```
 
-**音源模型**：所有音源实现 `MediaSource` 接口，通过统一的 `NowPlaying` 状态对象向 `SourceManager` / `BridgeService` 上报曲目、封面、歌词、进度和播放状态，UI 与桌面组件不直接依赖具体音源实现。
+**音源模型**：所有音源实现 `MediaSource` 接口，通过统一的 `NowPlaying` 状态对象向 `SourceManager` / `BridgeService` 上报曲目、封面、歌词、进度和播放状态，UI、桌面组件与仪表盘卡片不直接依赖具体音源实现。
 
 ## 目录结构
 
@@ -65,20 +87,26 @@ BridgeService（前台服务 + MediaSession + 通知）
 ├── res/                         # 启动图标与蓝牙快捷入口图标
 └── src/
     ├── cn/ss0070/
-    │   ├── MainActivity.java        # 主界面、横竖屏、搜索、播放控制
+    │   ├── MainActivity.java        # 主界面、横竖屏、搜索、播放控制、歌词面板
     │   ├── BridgeService.java       # 前台服务、MediaSession、通知、绑定接口
     │   ├── SourceManager.java       # 音源管理与音频焦点
     │   ├── BluetoothSource.java     # 蓝牙音源桥接（原车服务/Binder）
     │   ├── OemPlayerClient.java     # 原车 IPlayerService 访问封装
     │   ├── LocalSource.java         # 本地扫描、播放、封面与歌词读取
-    │   ├── RadioSource.java         # 本地广播占位实现
+    │   ├── RadioSource.java         # 本地广播音源
+    │   ├── RadioClient.java         # 原车 ILocalRadio Binder 客户端
+    │   ├── RadioState.java          # 广播状态模型
+    │   ├── RadioPanel.java          # 广播界面（竖屏/横屏）
     │   ├── H2MediaNotifier.java     # 氢桌面 MediaControlNotify 广播
+    │   ├── ClusterController.java   # 仪表盘多屏服务注册与 Presentation 管理
+    │   ├── ClusterCardView.java     # 仪表盘卡片自绘视图与触摸控制
     │   ├── BluetoothSwitchActivity.java # 蓝牙快捷入口
     │   ├── MediaSource.java / NowPlaying.java / SourceType.java
     │   └── Ui.java / LyricsView.java / CoverArtView.java / ArtworkLoader.java
-    │       / TrackRowView.java / EqualizerView.java / SourceTabView.java
-    │       / BackdropView.java / IconView.java
-    └── com/ivi/musicplayer/         # 原车播放服务 Binder 数据类
+    │       / SeekControlView.java / TrackRowView.java / EqualizerView.java
+    │       / SourceTabView.java / BackdropView.java / IconView.java
+    ├── com/ivi/musicplayer/         # 原车播放服务 Binder 数据类
+    └── com/wm/msdcomsdk/            # 仪表盘多屏服务 AIDL 协议类（ICSAidlInterface 等）
 ```
 
 ## 构建
@@ -140,11 +168,13 @@ adb install -r BtAutoSwitch.apk
 
 1. 启动「车载音乐」进入播放器界面。
 2. 首次使用本地音乐时按提示授予存储权限，应用会自动扫描本地歌曲。
-3. 顶部标签可切换蓝牙音乐 / 本地音乐 / 本地广播；广播页当前为占位页。
+3. 顶部标签可切换蓝牙音乐 / 本地音乐 / 本地广播。
 4. 点击右上角旋转按钮循环切换 `自动旋转 → 横屏 → 竖屏`。
-5. 在本地播放列表搜索框可按歌名/歌手过滤，点击歌曲即可播放。
-6. 桌面上的「蓝牙音乐」图标可一键触发蓝牙音源切换，无需打开主界面。
-7. 安装氢桌面（`com.mcar.auto`）后，应用会通过 `MediaControlNotify` 向其同步播放信息和歌词。
+5. 竖屏点击专辑封面可切换显示歌词，点击歌词返回封面。
+6. 在本地播放列表搜索框可按歌名/歌手过滤，点击歌曲即可播放。
+7. 桌面上的「蓝牙音乐」图标可一键触发蓝牙音源切换，无需打开主界面。
+8. 安装氢桌面（`com.mcar.auto`）后，应用会通过 `MediaControlNotify` 向其同步播放信息、封面和歌词。
+9. 播放本地音乐、蓝牙音乐或广播时，车辆仪表盘（Display 1）会显示对应的播放卡片。
 
 ## 权限
 
@@ -156,8 +186,7 @@ adb install -r BtAutoSwitch.apk
 ## 已知限制与注意事项
 
 - 仅针对 Android 6.0.1（API 23）车机环境开发，使用纯框架 API，无 AndroidX 依赖。
-- 蓝牙桥接依赖原车 `com.ivi.musicplayer` 服务及其 Binder 协议，氢桌面通知依赖 `com.mcar.auto` 的 `MediaControlNotify` 广播，均属于车型/固件相关接口。
-- 本地广播（Radio）功能尚未实现，仅保留入口与占位页。
-- 蓝牙歌词展示链路已预留，但当前蓝牙源不提供歌词数据；本地同名 `.lrc` 歌词可直接显示。
+- 蓝牙桥接依赖原车 `com.ivi.musicplayer` 服务及其 Binder 协议，广播依赖原车 `com.yftech.RadioService` 与 `yf.sourceswitch`，氢桌面通知依赖 `com.mcar.auto` 的 `MediaControlNotify` 广播，仪表盘依赖 `com.wm.multidisplay` 的 `MultiDisplayService`，均属于车型/固件相关接口。
+- 蓝牙歌词展示链路已预留，但当前蓝牙源不提供独立歌词数据；本地同名 `.lrc` 歌词可直接显示，网易云等放在标题中的歌词按曲目标题展示。
+- 仪表盘卡片触摸控制依赖 Display 1 的输入通道；当前测试车机未暴露独立触摸设备，界面控制通过车机主屏/H2 验证。
 - 当前清单中 `android:debuggable="true"` 便于车机调试；如需正式分发应关闭。
-- 部分界面与交互尚未在实车环境完成最终验证（例如广播接入、蓝牙歌词来源）。
