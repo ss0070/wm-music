@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > release-notes.md <<'EOF'
+          ## WM-Music 1.0（车载音乐）
+
+          面向**威马 EX5 车机**（CQ1301 主机，Android 6.0.1 / API 23）的音乐桥接与播放器应用，应用内版本 v5.0（versionCode 5）。
+
+          ### 主要功能
+
+          - 原车蓝牙音乐桥接、本地音乐播放、原车 FM/AM 本地广播
+          - 氢桌面播放组件、EX5 仪表盘（Display 1）播放卡片、通知栏与 MediaSession 控制
+          - 开机自启动；蓝牙未连接或播放中断开时自动回退本地音乐并清理残留曲目信息
+          - 内置电台目录，按扫描频率匹配城市并补全电台名称
+
+          ### 安装
+
+          1. 下载 `BtAutoSwitch.apk`，执行 `adb install -r BtAutoSwitch.apk`，或拷贝到 U 盘通过车机文件管理器安装。
+          2. 首次安装后请手动启动一次「车载音乐」，系统才会发送开机自启动广播。
+          3. 首次使用本地音乐时按提示授予存储权限。
+          EOF
+          gh release create "${GITHUB_REF_NAME}" BtAutoSwitch.apk \
+            --title "WM-Music ${GITHUB_REF_NAME#v}" \
+            --notes-file release-notes.md \
+            --verify-tag
