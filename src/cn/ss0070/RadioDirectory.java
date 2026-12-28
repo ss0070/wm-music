@@ -111,6 +111,7 @@ final class RadioDirectory {
         Map<Integer, String> resolved = new HashMap<>();
         List<City> selected = new ArrayList<>();
         Set<String> selectedProvinces = new HashSet<>();
+        int minFollowing = 2;
 
         while (!uncovered.isEmpty() && selected.size() < MAX_ADDED_CITIES + 1) {
             City best = null;
@@ -135,7 +136,11 @@ final class RadioDirectory {
                 if (covered == 0) {
                     continue;
                 }
-                int proximity = proximity(city.province, selectedProvinces);
+                int proximity = selected.isEmpty()
+                        ? 0 : proximity(city.province, selectedProvinces);
+                if (!selected.isEmpty() && proximity == 0) {
+                    continue;
+                }
                 if (best == null
                         || covered > bestCovered
                         || (covered == bestCovered && proximity > bestProximity)
@@ -149,7 +154,12 @@ final class RadioDirectory {
             if (best == null) {
                 break;
             }
-            if (selected.isEmpty() && bestCovered < minFirst) {
+            if (selected.isEmpty()) {
+                if (bestCovered < minFirst) {
+                    break;
+                }
+                minFollowing = Math.max(2, (bestCovered + 1) / 2);
+            } else if (bestCovered < minFollowing) {
                 break;
             }
             selected.add(best);
