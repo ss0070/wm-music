@@ -1,8 +1,25 @@
-# WM-Music（车载音乐）
+# WM-Music（车载音乐）— 威马 EX5 车机音乐播放器
 
-WM-Music 是面向威马 CQ1301 车机（Android 6.0.1，API 23）的音乐桥接与播放器应用，包名 `cn.ss0070`，应用名「车载音乐」，当前版本 **v5.0**。
+> **专为威马 EX5 车机打造** · 适配威马 EX5 原车主机（CQ1301，Android 6.0.1 / API 23），深度整合原车蓝牙音乐、原车 FM/AM 收音机、氢桌面与 EX5 仪表盘。
 
-项目将原车蓝牙音乐、本地音乐、原车本地广播统一到一个现代化播放器界面中，并通过 MediaSession、前台通知、原车 IVI 播放服务、氢桌面 `MediaControlNotify` 通道以及仪表盘（Display 1）卡片，实现车机桌面组件显示、蓝牙音源切换、播放控制和仪表盘展示。
+WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23）的音乐桥接与播放器应用，包名 `cn.ss0070`，应用名「车载音乐」，当前版本 **v5.0**。
+
+项目将威马 EX5 原车蓝牙音乐、本地音乐、原车本地广播统一到一个现代化播放器界面中，并通过 MediaSession、前台通知、原车 IVI 播放服务、氢桌面 `MediaControlNotify` 通道以及 EX5 仪表盘（Display 1）卡片，实现车机桌面组件显示、蓝牙音源切换、播放控制和仪表盘展示。
+
+## 界面截图
+
+> 截图均取自威马 EX5 实车（CQ1301 主机）。
+
+<p align="center">
+  <img src="docs/screenshots/radio-portrait.png" width="300" alt="车载音乐本地广播界面">
+  <img src="docs/screenshots/h2-widget.png" width="300" alt="氢桌面播放组件">
+</p>
+<p align="center"><em>左：本地广播播放界面；右：氢桌面播放组件</em></p>
+
+<p align="center">
+  <img src="docs/screenshots/cluster-card.png" width="760" alt="威马 EX5 仪表盘播放卡片">
+</p>
+<p align="center"><em>威马 EX5 仪表盘（Display 1）播放卡片</em></p>
 
 ## 功能特性
 
@@ -88,6 +105,7 @@ BridgeService（前台服务 + MediaSession + 通知）
 ├── BtAutoSwitch.apk             # 当前已签名构建产物
 ├── poc.keystore                 # 测试签名证书（保持升级签名一致）
 ├── assets/                      # 内置资源（radio_stations.tsv 电台目录）
+├── docs/screenshots/            # 威马 EX5 实车界面截图
 ├── res/                         # 启动图标与蓝牙快捷入口图标
 └── src/
     ├── cn/ss0070/
@@ -193,9 +211,9 @@ adb install -r BtAutoSwitch.apk
 
 ## 已知限制与注意事项
 
-- 仅针对 Android 6.0.1（API 23）车机环境开发，使用纯框架 API，无 AndroidX 依赖。
+- 仅适配威马 EX5 车机（CQ1301 主机，Android 6.0.1，API 23），使用纯框架 API，无 AndroidX 依赖；其他车型或主机固件不保证兼容。
 - 蓝牙连接判断使用系统 `BluetoothAdapter` 的 A2DP / A2DP_SINK（若存在）连接状态，需在 CQ1301 实车确认该接口是否与原车蓝牙栈一致；首次安装后需手动打开一次应用，`BOOT_COMPLETED` 才会生效。
-- 蓝牙桥接依赖原车 `com.ivi.musicplayer` 服务及其 Binder 协议，广播依赖原车 `com.yftech.RadioService` 与 `yf.sourceswitch`，氢桌面通知依赖 `com.mcar.auto` 的 `MediaControlNotify` 广播，仪表盘依赖 `com.wm.multidisplay` 的 `MultiDisplayService`，均属于车型/固件相关接口。
+- 蓝牙桥接依赖威马 EX5 原车 `com.ivi.musicplayer` 服务及其 Binder 协议，广播依赖原车 `com.yftech.RadioService` 与 `yf.sourceswitch`，氢桌面通知依赖 `com.mcar.auto` 的 `MediaControlNotify` 广播，仪表盘依赖 `com.wm.multidisplay` 的 `MultiDisplayService`，均属于车型/固件相关接口。
 - 蓝牙歌词展示链路已预留，但当前蓝牙源不提供独立歌词数据；本地同名 `.lrc` 歌词可直接显示，网易云等放在标题中的歌词按曲目标题展示。
 - 内置电台目录沿用原车 `radiodata.db` 数据，部分电台改频或更名后可能存在名称滞后；匹配依赖扫描到的频率集合推断所在城市。
 - 仪表盘卡片触摸控制依赖 Display 1 的输入通道；当前测试车机未暴露独立触摸设备，界面控制通过车机主屏/H2 验证。
