@@ -47,6 +47,7 @@ WM-Music 是面向威马 CQ1301 车机（Android 6.0.1，API 23）的音乐桥�
 
 - 通过 Binder 直连原车 `com.yftech.RadioService`（`ILocalRadio`），支持开关收音机、静音/解除静音、调频、微调、自动搜台、FM/AM 波段切换以及电台列表点击调台。
 - 显示频率、台名、信号强度、立体声、弱信号及蓝牙通话/语音占用等状态提示。
+- 内置电台目录（`assets/radio_stations.tsv`，来自原车 `radiodata.db`），通过当前扫描列表匹配所在城市及周边电台，自动为频率补全台名，并同步到界面、通知、氢桌面组件和仪表盘卡片。
 - 通过原车 `yf.sourceswitch`（`com.yftech.mainmanager.ISourceManager`）请求并保持 `RADIO` 音源，确保收音机声音走 FM 音频通道；停止或切换音源时释放。
 - 支持竖屏/横屏广播界面，电台列表持久展示，广播信息同步到 MediaSession、通知栏、氢桌面组件和仪表盘卡片。
 
@@ -84,6 +85,7 @@ BridgeService（前台服务 + MediaSession + 通知）
 ├── build.sh                     # aapt2 + javac + D8 + jarsigner 构建脚本
 ├── BtAutoSwitch.apk             # 当前已签名构建产物
 ├── poc.keystore                 # 测试签名证书（保持升级签名一致）
+├── assets/                      # 内置资源（radio_stations.tsv 电台目录）
 ├── res/                         # 启动图标与蓝牙快捷入口图标
 └── src/
     ├── cn/ss0070/
@@ -95,6 +97,7 @@ BridgeService（前台服务 + MediaSession + 通知）
     │   ├── LocalSource.java         # 本地扫描、播放、封面与歌词读取
     │   ├── RadioSource.java         # 本地广播音源
     │   ├── RadioClient.java         # 原车 ILocalRadio Binder 客户端
+    │   ├── RadioDirectory.java      # 内置电台目录加载与频率台名匹配
     │   ├── RadioState.java          # 广播状态模型
     │   ├── RadioPanel.java          # 广播界面（竖屏/横屏）
     │   ├── H2MediaNotifier.java     # 氢桌面 MediaControlNotify 广播
@@ -188,5 +191,6 @@ adb install -r BtAutoSwitch.apk
 - 仅针对 Android 6.0.1（API 23）车机环境开发，使用纯框架 API，无 AndroidX 依赖。
 - 蓝牙桥接依赖原车 `com.ivi.musicplayer` 服务及其 Binder 协议，广播依赖原车 `com.yftech.RadioService` 与 `yf.sourceswitch`，氢桌面通知依赖 `com.mcar.auto` 的 `MediaControlNotify` 广播，仪表盘依赖 `com.wm.multidisplay` 的 `MultiDisplayService`，均属于车型/固件相关接口。
 - 蓝牙歌词展示链路已预留，但当前蓝牙源不提供独立歌词数据；本地同名 `.lrc` 歌词可直接显示，网易云等放在标题中的歌词按曲目标题展示。
+- 内置电台目录沿用原车 `radiodata.db` 数据，部分电台改频或更名后可能存在名称滞后；匹配依赖扫描到的频率集合推断所在城市。
 - 仪表盘卡片触摸控制依赖 Display 1 的输入通道；当前测试车机未暴露独立触摸设备，界面控制通过车机主屏/H2 验证。
 - 当前清单中 `android:debuggable="true"` 便于车机调试；如需正式分发应关闭。

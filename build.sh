@@ -32,6 +32,7 @@ java -cp "$R8_JAR" com.android.tools.r8.D8 \
     -o build/app-unsigned.apk \
     -I "$ANDROID_JAR" \
     --manifest AndroidManifest.xml \
+    -A assets \
     build/res/resources.zip
 
 (cd build/dex && zip -q -j "$ROOT/build/app-unsigned.apk" classes.dex)

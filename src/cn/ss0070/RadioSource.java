@@ -852,12 +852,11 @@ public final class RadioSource implements MediaSource {
                 && (oldAction == ACTION_AUTO_SCAN || oldAction == ACTION_PREVIEW_SCAN))) {
             fetchStationsForBand(band);
         }
-        String name = cur != null ? cur.name.trim() : "";
-        if (name.length() > 0) {
-            working.stationName = name;
-        } else {
-            working.stationName = findStationName(band, freq, working.stations);
+        String name = findStationName(band, freq, working.stations);
+        if (name.length() == 0 && cur != null) {
+            name = cur.name != null ? cur.name.trim() : "";
         }
+        working.stationName = name;
         return true;
     }
 
@@ -891,7 +890,8 @@ public final class RadioSource implements MediaSource {
         if (list == null) {
             list = Collections.emptyList();
         } else {
-            list = Collections.unmodifiableList(new ArrayList<>(list));
+            list = RadioDirectory.get(context).applyNames(band, new ArrayList<>(list));
+            list = Collections.unmodifiableList(list);
         }
         working.stations = list;
         stationsBand = band;
