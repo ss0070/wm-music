@@ -169,6 +169,9 @@ public class MainActivity extends Activity {
                 nowArtist.setText(sourceLabel(activeSource));
             }
             updateListHighlight();
+            if (activeSource == SourceType.LOCAL && !hasStoragePermission()) {
+                requestStoragePermission(false);
+            }
         }
 
         @Override

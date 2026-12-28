@@ -11,7 +11,7 @@ public final class SourceManager implements MediaSource.Listener {
     private static final String TAG = "BtAutoSwitch";
 
     interface Listener {
-        void onActiveSourceChanged(SourceType source);
+        void onActiveSourceChanged(SourceType source, boolean persist);
 
         void onNowPlaying(NowPlaying state);
 
@@ -58,6 +58,15 @@ public final class SourceManager implements MediaSource.Listener {
         this.local = new LocalSource(this.context, mainHandler, workerHandler);
         this.radio = new RadioSource(this.context, mainHandler, workerHandler);
         bluetooth.setListener(this);
+        bluetooth.setConnectionListener(new BluetoothSource.ConnectionListener() {
+            @Override
+            public void onBluetoothAudioDisconnected() {
+                if (activeType == SourceType.BLUETOOTH) {
+                    Log.d(TAG, "Bluetooth audio disconnected, falling back to local");
+                    setActiveSource(SourceType.LOCAL, false, false);
+                }
+            }
+        });
         local.setListener(this);
         radio.setListener(this);
         radio.setStateListener(new RadioSource.StateListener() {
@@ -86,7 +95,15 @@ public final class SourceManager implements MediaSource.Listener {
         return activeType != null ? activeType : SourceType.BLUETOOTH;
     }
 
+    boolean isBluetoothConnected() {
+        return BluetoothSource.isBluetoothAudioConnected();
+    }
+
     void setActiveSource(SourceType type, boolean switchOem) {
+        setActiveSource(type, switchOem, true);
+    }
+
+    void setActiveSource(SourceType type, boolean switchOem, boolean persist) {
         if (type == null) {
             type = SourceType.BLUETOOTH;
         }
@@ -96,7 +113,8 @@ public final class SourceManager implements MediaSource.Listener {
             }
             return;
         }
-        Log.d(TAG, "setActiveSource " + activeType + " -> " + type + " switchOem=" + switchOem);
+        Log.d(TAG, "setActiveSource " + activeType + " -> " + type
+                + " switchOem=" + switchOem + " persist=" + persist);
         if (active != null) {
             active.deactivate();
             if (activeType == SourceType.LOCAL || activeType == SourceType.RADIO) {
@@ -106,7 +124,7 @@ public final class SourceManager implements MediaSource.Listener {
         activeType = type;
         active = sourceFor(type);
         if (listener != null) {
-            listener.onActiveSourceChanged(type);
+            listener.onActiveSourceChanged(type, persist);
         }
         active.activate();
         if (type == SourceType.BLUETOOTH && switchOem) {

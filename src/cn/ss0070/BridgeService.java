@@ -101,8 +101,10 @@ public class BridgeService extends Service {
         sourceManager = new SourceManager(this, mainHandler, workerHandler);
         sourceManager.setListener(new SourceManager.Listener() {
             @Override
-            public void onActiveSourceChanged(SourceType source) {
-                saveActiveSource(source);
+            public void onActiveSourceChanged(SourceType source, boolean persist) {
+                if (persist) {
+                    saveActiveSource(source);
+                }
                 h2Notifier.reset();
                 resetSessionForSourceSwitch();
                 currentState = new NowPlaying(source);
@@ -222,8 +224,13 @@ public class BridgeService extends Service {
                 sourceManager.setActiveSource(SourceType.BLUETOOTH, true);
             } else {
                 SourceType saved = loadActiveSource();
-                boolean switchOem = ACTION_ENABLE.equals(action) && saved == SourceType.BLUETOOTH;
-                sourceManager.setActiveSource(saved, switchOem);
+                if (saved == SourceType.BLUETOOTH && !sourceManager.isBluetoothConnected()) {
+                    Log.d(TAG, "Bluetooth not connected, defaulting to local source");
+                    sourceManager.setActiveSource(SourceType.LOCAL, false, false);
+                } else {
+                    boolean switchOem = ACTION_ENABLE.equals(action) && saved == SourceType.BLUETOOTH;
+                    sourceManager.setActiveSource(saved, switchOem);
+                }
             }
         } else if (ACTION_SWITCH_BLUETOOTH.equals(action)) {
             sourceManager.setActiveSource(SourceType.BLUETOOTH, true);

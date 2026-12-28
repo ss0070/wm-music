@@ -1,5 +1,7 @@
 package cn.ss0070;
 
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothProfile;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -32,9 +34,16 @@ public final class BluetoothSource implements MediaSource {
     private final OemPlayerClient oem;
 
     private Listener listener;
+    private ConnectionListener connectionListener;
     private volatile boolean active;
     private volatile int pollGeneration;
     private boolean released;
+    private boolean connectionKnown;
+    private boolean lastAudioConnected;
+
+    interface ConnectionListener {
+        void onBluetoothAudioDisconnected();
+    }
 
     private boolean switchInProgress;
     private final Object progressLock = new Object();
@@ -60,13 +69,27 @@ public final class BluetoothSource implements MediaSource {
             if (!active || released || generation != pollGeneration) {
                 return;
             }
-            final OemPlayerClient.Snapshot snapshot = oem.poll();
+            final boolean audioConnected = isBluetoothAudioConnected();
+            final OemPlayerClient.Snapshot snapshot = audioConnected ? oem.poll() : null;
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
-                    if (active && !released && generation == pollGeneration) {
-                        applySnapshot(snapshot);
+                    if (!active || released || generation != pollGeneration) {
+                        return;
                     }
+                    boolean lost = connectionKnown && lastAudioConnected && !audioConnected;
+                    connectionKnown = true;
+                    lastAudioConnected = audioConnected;
+                    if (lost) {
+                        Log.d(TAG, "Bluetooth audio disconnected while active");
+                        if (connectionListener != null) {
+                            connectionListener.onBluetoothAudioDisconnected();
+                        }
+                        if (!active || released || generation != pollGeneration) {
+                            return;
+                        }
+                    }
+                    applySnapshot(snapshot, audioConnected);
                 }
             });
             if (active && !released && generation == pollGeneration) {
@@ -136,6 +159,34 @@ public final class BluetoothSource implements MediaSource {
         this.listener = listener;
     }
 
+    void setConnectionListener(ConnectionListener listener) {
+        this.connectionListener = listener;
+    }
+
+    static boolean isBluetoothAudioConnected() {
+        try {
+            BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
+            if (adapter == null || !adapter.isEnabled()) {
+                return false;
+            }
+            if (adapter.getProfileConnectionState(BluetoothProfile.A2DP)
+                    == BluetoothProfile.STATE_CONNECTED) {
+                return true;
+            }
+            int a2dpSink = 11;
+            try {
+                Class<?> profileClass = BluetoothProfile.class;
+                a2dpSink = profileClass.getField("A2DP_SINK").getInt(null);
+            } catch (Throwable ignored) {
+            }
+            return adapter.getProfileConnectionState(a2dpSink)
+                    == BluetoothProfile.STATE_CONNECTED;
+        } catch (Throwable t) {
+            Log.w(TAG, "Bluetooth A2DP state check failed", t);
+            return false;
+        }
+    }
+
     @Override
     public void activate() {
         if (released || active) {
@@ -143,6 +194,8 @@ public final class BluetoothSource implements MediaSource {
         }
         active = true;
         lastWaitingMessage = "";
+        connectionKnown = false;
+        lastAudioConnected = false;
         pollGeneration++;
         workerHandler.removeCallbacks(pollTask);
         workerHandler.post(pollTask);
@@ -155,6 +208,8 @@ public final class BluetoothSource implements MediaSource {
         }
         active = false;
         pollGeneration++;
+        connectionKnown = false;
+        lastAudioConnected = false;
         workerHandler.removeCallbacks(pollTask);
         if (currentPlaying) {
             currentPlaying = false;
@@ -293,12 +348,15 @@ public final class BluetoothSource implements MediaSource {
         released = true;
         active = false;
         pollGeneration++;
+        connectionKnown = false;
+        lastAudioConnected = false;
         workerHandler.removeCallbacks(pollTask);
         if (switchInProgress) {
             finishSwitch();
         }
         oem.close();
         listener = null;
+        connectionListener = null;
     }
 
     private void runOemControl(final int control) {
@@ -374,8 +432,13 @@ public final class BluetoothSource implements MediaSource {
         emit(buildNowPlaying(positionMs));
     }
 
-    private void applySnapshot(OemPlayerClient.Snapshot snapshot) {
+    private void applySnapshot(OemPlayerClient.Snapshot snapshot, boolean audioConnected) {
         if (!active) {
+            return;
+        }
+        if (!audioConnected) {
+            clearTrack();
+            emitWaiting("蓝牙未连接，请连接手机蓝牙音乐");
             return;
         }
         if (snapshot == null || !snapshot.connected) {

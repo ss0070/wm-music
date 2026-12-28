@@ -57,6 +57,8 @@ WM-Music 是面向威马 CQ1301 车机（Android 6.0.1，API 23）的音乐桥�
 - 检测到氢桌面 `com.mcar.auto` 时，通过广播 `MediaControlNotify` 上报当前曲源、曲目、播放状态和进度；存在封面与歌词时发送 `musiclrc`。
 - **仪表盘卡片**：绑定 `com.wm.multidisplay/.server.MultiDisplayService`，在 Display 1（1920×480）创建 `Presentation` 卡片，注册自定义 CID `cn.ss0070.cluster`（优先级 189）。显示音源标签、专辑封面、歌曲/电台信息、播放进度和上一曲/播放暂停/下一曲控制；暂停或停止时隐藏卡片并交还原生卡片。
 - 记住上次使用的音源（`bridge_prefs`），开机/重新启动服务后自动恢复。
+- **开机自启动**：注册 `BOOT_COMPLETED` 接收器，开机后启动前台 `BridgeService` 并打开主界面；首次安装后需手动启动一次应用，系统才会向应用发送开机广播。
+- **蓝牙未连接回退**：启动时若上次音源为蓝牙但手机蓝牙音频（A2DP）未连接，默认进入本地音乐且不覆盖已保存的蓝牙偏好；蓝牙播放中断开连接时清空旧曲目信息并回退到本地音乐，避免残留上次连接信息。手动选择蓝牙标签时保持蓝牙页并显示未连接提示。
 - 提供独立的「蓝牙音乐」无界面启动入口（`BluetoothSwitchActivity`），点击后直接触发蓝牙音源切换并提示结果。
 
 ## 架构概览
@@ -90,6 +92,7 @@ BridgeService（前台服务 + MediaSession + 通知）
 └── src/
     ├── cn/ss0070/
     │   ├── MainActivity.java        # 主界面、横竖屏、搜索、播放控制、歌词面板
+    │   ├── BootReceiver.java        # 开机广播：启动前台服务并打开主界面
     │   ├── BridgeService.java       # 前台服务、MediaSession、通知、绑定接口
     │   ├── SourceManager.java       # 音源管理与音频焦点
     │   ├── BluetoothSource.java     # 蓝牙音源桥接（原车服务/Binder）
@@ -185,10 +188,13 @@ adb install -r BtAutoSwitch.apk
 | --- | --- |
 | `android.permission.READ_EXTERNAL_STORAGE` | 扫描本地音频、封面与 `.lrc` 歌词文件 |
 | `android.permission.INTERNET` | 加载远程专辑封面地址 |
+| `android.permission.BLUETOOTH` | 查询手机蓝牙 A2DP 连接状态，决定蓝牙/本地音源回退 |
+| `android.permission.RECEIVE_BOOT_COMPLETED` | 开机后自动启动车载音乐服务与界面 |
 
 ## 已知限制与注意事项
 
 - 仅针对 Android 6.0.1（API 23）车机环境开发，使用纯框架 API，无 AndroidX 依赖。
+- 蓝牙连接判断使用系统 `BluetoothAdapter` 的 A2DP / A2DP_SINK（若存在）连接状态，需在 CQ1301 实车确认该接口是否与原车蓝牙栈一致；首次安装后需手动打开一次应用，`BOOT_COMPLETED` 才会生效。
 - 蓝牙桥接依赖原车 `com.ivi.musicplayer` 服务及其 Binder 协议，广播依赖原车 `com.yftech.RadioService` 与 `yf.sourceswitch`，氢桌面通知依赖 `com.mcar.auto` 的 `MediaControlNotify` 广播，仪表盘依赖 `com.wm.multidisplay` 的 `MultiDisplayService`，均属于车型/固件相关接口。
 - 蓝牙歌词展示链路已预留，但当前蓝牙源不提供独立歌词数据；本地同名 `.lrc` 歌词可直接显示，网易云等放在标题中的歌词按曲目标题展示。
 - 内置电台目录沿用原车 `radiodata.db` 数据，部分电台改频或更名后可能存在名称滞后；匹配依赖扫描到的频率集合推断所在城市。
