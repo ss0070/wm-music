@@ -13,21 +13,12 @@ public class BootReceiver extends BroadcastReceiver {
         if (intent == null || !Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
             return;
         }
-        Log.d(TAG, "BOOT_COMPLETED, starting BridgeService");
+        Log.d(TAG, "BOOT_COMPLETED, starting BridgeService in background");
         try {
             context.startService(new Intent(context, BridgeService.class)
                     .setAction(BridgeService.ACTION_ENABLE));
         } catch (Throwable t) {
             Log.w(TAG, "Boot service start failed", t);
-        }
-        try {
-            Intent ui = new Intent(context, MainActivity.class)
-                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                            | Intent.FLAG_ACTIVITY_CLEAR_TOP
-                            | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            context.startActivity(ui);
-        } catch (Throwable t) {
-            Log.w(TAG, "Boot UI start failed", t);
         }
     }
 }

@@ -47,6 +47,7 @@ final class ClusterCardView extends View {
     private String title = "";
     private String artist = "";
     private String album = "";
+    private String message = "";
     private String sourceLabel = "";
     private String artworkUrl = "";
     private long durationMs;
@@ -96,6 +97,7 @@ final class ClusterCardView extends View {
         title = clean(state.title);
         artist = clean(state.artist);
         album = clean(state.album);
+        message = clean(state.message);
         sourceLabel = state.source != null ? state.source.label : "";
         radio = state.source == SourceType.RADIO;
         playing = state.playing;
@@ -277,13 +279,22 @@ final class ClusterCardView extends View {
     private void drawTexts(Canvas canvas, int w) {
         float maxWidth = w * 0.86f;
         float titleBaseline = getHeight() * 0.535f;
-        CharSequence titleText = TextUtils.ellipsize(title, titlePaint, maxWidth, TextUtils.TruncateAt.END);
+        boolean waiting = title.length() == 0;
+        String displayTitle = waiting
+                ? (message.length() > 0 ? message : "未在播放")
+                : title;
+        CharSequence titleText = TextUtils.ellipsize(
+                displayTitle, titlePaint, maxWidth, TextUtils.TruncateAt.END);
         titlePaint.setTextAlign(Paint.Align.CENTER);
         canvas.drawText(titleText.toString(), w * 0.5f, titleBaseline, titlePaint);
 
         String sub = artist.length() > 0 ? artist : album;
+        if (sub.length() == 0 && waiting) {
+            sub = "等待播放";
+        }
         if (sub.length() > 0) {
-            CharSequence subText = TextUtils.ellipsize(sub, artistPaint, maxWidth, TextUtils.TruncateAt.END);
+            CharSequence subText = TextUtils.ellipsize(
+                    sub, artistPaint, maxWidth, TextUtils.TruncateAt.END);
             artistPaint.setTextAlign(Paint.Align.CENTER);
             canvas.drawText(subText.toString(), w * 0.5f, getHeight() * 0.60f, artistPaint);
         }

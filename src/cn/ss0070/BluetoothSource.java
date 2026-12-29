@@ -19,6 +19,13 @@ public final class BluetoothSource implements MediaSource {
     private static final String MAIN_SERVICE_CLASS = "com.ivi.musicplayer.service.MainService";
     private static final String MAIN_SERVICE_DESCRIPTOR = "com.ivi.musicplayer.service.IMainService";
 
+    private static final String OEM_BT_SERVICE = "com.yftech.btservice.Bluetooth";
+    private static final String OEM_BT_DESCRIPTOR = "com.yftech.btmanager.IBtManager";
+    private static final int OEM_TX_GET_STATE = 7;
+    private static final int OEM_STATE_A2DP_CONNECT = 49;
+    private static final int OEM_STATE_CONNECTED = 2;
+    private static final long OEM_SWITCH_RETRY_MS = 2000L;
+
     private static final long POLL_INTERVAL_MS = 500;
     private static final long SWITCH_TIMEOUT_MS = 8000;
 
@@ -45,7 +52,11 @@ public final class BluetoothSource implements MediaSource {
         void onBluetoothAudioDisconnected();
     }
 
+    private static java.lang.reflect.Method serviceManagerGetService;
+    private static IBinder oemBluetoothBinder;
+
     private boolean switchInProgress;
+    private long lastOemSwitchRequestAt;
     private final Object progressLock = new Object();
     private long progressPositionMs;
     private long progressTotalMs;
@@ -77,7 +88,13 @@ public final class BluetoothSource implements MediaSource {
                     if (!active || released || generation != pollGeneration) {
                         return;
                     }
-                    boolean lost = connectionKnown && lastAudioConnected && !audioConnected;
+                    boolean firstCheck = !connectionKnown;
+                    boolean wasConnected = lastAudioConnected;
+                    boolean lost = connectionKnown && wasConnected && !audioConnected;
+                    boolean becameConnected = connectionKnown && !wasConnected && audioConnected;
+                    if (firstCheck || audioConnected != wasConnected) {
+                        Log.d(TAG, "Bluetooth audio connected=" + audioConnected);
+                    }
                     connectionKnown = true;
                     lastAudioConnected = audioConnected;
                     if (lost) {
@@ -87,6 +104,17 @@ public final class BluetoothSource implements MediaSource {
                         }
                         if (!active || released || generation != pollGeneration) {
                             return;
+                        }
+                    }
+                    if (becameConnected) {
+                        Log.d(TAG, "Bluetooth audio connected while active, requesting OEM source");
+                        lastOemSwitchRequestAt = 0L;
+                        requestOemSwitch();
+                    } else if (audioConnected && snapshot != null && snapshot.connected && !snapshot.btMode) {
+                        long now = SystemClock.elapsedRealtime();
+                        if (now - lastOemSwitchRequestAt >= OEM_SWITCH_RETRY_MS) {
+                            Log.d(TAG, "OEM player not in Bluetooth mode, retrying source switch");
+                            requestOemSwitch();
                         }
                     }
                     applySnapshot(snapshot, audioConnected);
@@ -164,13 +192,61 @@ public final class BluetoothSource implements MediaSource {
     }
 
     static boolean isBluetoothAudioConnected() {
+        int oemState = queryOemA2dpState();
+        if (oemState >= 0) {
+            return oemState == OEM_STATE_CONNECTED;
+        }
+        return isFrameworkA2dpConnected();
+    }
+
+    private static synchronized int queryOemA2dpState() {
+        try {
+            IBinder binder = oemBluetoothBinder;
+            if (binder == null || !binder.isBinderAlive()) {
+                if (serviceManagerGetService == null) {
+                    serviceManagerGetService = Class.forName("android.os.ServiceManager")
+                            .getMethod("getService", String.class);
+                }
+                binder = (IBinder) serviceManagerGetService.invoke(null, OEM_BT_SERVICE);
+                oemBluetoothBinder = binder;
+            }
+            if (binder == null) {
+                return -1;
+            }
+            if (!OEM_BT_DESCRIPTOR.equals(binder.getInterfaceDescriptor())) {
+                return -1;
+            }
+            Parcel data = Parcel.obtain();
+            Parcel reply = Parcel.obtain();
+            try {
+                data.writeInterfaceToken(OEM_BT_DESCRIPTOR);
+                data.writeInt(OEM_STATE_A2DP_CONNECT);
+                if (!binder.transact(OEM_TX_GET_STATE, data, reply, 0)) {
+                    return -1;
+                }
+                reply.readException();
+                if (reply.dataAvail() < 4) {
+                    return -1;
+                }
+                int state = reply.readInt();
+                return state >= 0 && state <= 3 ? state : -1;
+            } finally {
+                reply.recycle();
+                data.recycle();
+            }
+        } catch (Throwable t) {
+            oemBluetoothBinder = null;
+            return -1;
+        }
+    }
+
+    private static boolean isFrameworkA2dpConnected() {
         try {
             BluetoothAdapter adapter = BluetoothAdapter.getDefaultAdapter();
             if (adapter == null || !adapter.isEnabled()) {
                 return false;
             }
-            if (adapter.getProfileConnectionState(BluetoothProfile.A2DP)
-                    == BluetoothProfile.STATE_CONNECTED) {
+            if (isProfileConnected(adapter, BluetoothProfile.A2DP)) {
                 return true;
             }
             int a2dpSink = 11;
@@ -179,10 +255,18 @@ public final class BluetoothSource implements MediaSource {
                 a2dpSink = profileClass.getField("A2DP_SINK").getInt(null);
             } catch (Throwable ignored) {
             }
-            return adapter.getProfileConnectionState(a2dpSink)
-                    == BluetoothProfile.STATE_CONNECTED;
+            return isProfileConnected(adapter, a2dpSink);
         } catch (Throwable t) {
             Log.w(TAG, "Bluetooth A2DP state check failed", t);
+            return false;
+        }
+    }
+
+    private static boolean isProfileConnected(BluetoothAdapter adapter, int profile) {
+        try {
+            return adapter.getProfileConnectionState(profile) == BluetoothProfile.STATE_CONNECTED;
+        } catch (Throwable t) {
+            Log.w(TAG, "Bluetooth profile " + profile + " state check failed", t);
             return false;
         }
     }
@@ -196,6 +280,7 @@ public final class BluetoothSource implements MediaSource {
         lastWaitingMessage = "";
         connectionKnown = false;
         lastAudioConnected = false;
+        lastOemSwitchRequestAt = 0L;
         pollGeneration++;
         workerHandler.removeCallbacks(pollTask);
         workerHandler.post(pollTask);
@@ -233,6 +318,7 @@ public final class BluetoothSource implements MediaSource {
         if (released || switchInProgress) {
             return;
         }
+        lastOemSwitchRequestAt = SystemClock.elapsedRealtime();
         Intent intent = new Intent();
         intent.setComponent(new ComponentName(MAIN_SERVICE_PACKAGE, MAIN_SERVICE_CLASS));
         try {

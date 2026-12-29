@@ -6,9 +6,15 @@ WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23
 
 项目将威马 EX5 原车蓝牙音乐、本地音乐、原车本地广播统一到一个现代化播放器界面中，并通过 MediaSession、前台通知、原车 IVI 播放服务、氢桌面 `MediaControlNotify` 通道以及 EX5 仪表盘（Display 1）卡片，实现车机桌面组件显示、蓝牙音源切换、播放控制和仪表盘展示。
 
-## 界面截图
+## 应用图标与界面截图
 
-> 截图均取自威马 EX5 实车（CQ1301 主机）。
+> 界面截图取自威马 EX5 实车（CQ1301 主机）；主图标与蓝牙快捷入口图标采用统一的 Midnight Glass 深色玻璃与蓝青辉光设计。
+
+<p align="center">
+  <img src="res/mipmap-xxxhdpi/ic_launcher.png" width="128" alt="WM-Music 主图标">
+  <img src="res/mipmap-xxxhdpi/ic_bluetooth_switch.png" width="128" alt="蓝牙音乐快捷入口图标">
+</p>
+<p align="center"><em>左：WM-Music 主图标；右：蓝牙音乐快捷入口图标（统一 Midnight Glass 深色玻璃与蓝青辉光风格）</em></p>
 
 <p align="center">
   <img src="docs/screenshots/radio-portrait.png" width="300" alt="车载音乐本地广播界面">
@@ -35,7 +41,7 @@ WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23
   - 支持 LRC 时间标签（含多时间标签）、纯文本歌词兜底，当前行高亮居中滚动、相邻行渐隐；无歌词时显示占位提示。
   - 竖屏封面与歌词共用展示区：点击专辑封面显示歌词，点击歌词返回封面；歌词面板位于歌曲标题上方，不遮挡标题、进度条和播放控制，并使用更大字号充分利用空间。
   - 横屏保留独立歌词卡片。
-- **本地播放列表**：支持按歌曲名/歌手搜索过滤、当前播放行高亮、播放动画指示；过滤后仍按原始列表索引播放。
+- **本地播放列表**：支持按目录、专辑、歌手切换分组视图，分组可展开/收起；点击歌曲时以当前分组作为播放队列（上一曲/下一曲、播放完成自动切歌均在该分组内循环），并支持按歌曲名/歌手/专辑/目录搜索过滤、当前播放行高亮和播放动画指示。
 
 ### 音源
 
@@ -48,7 +54,8 @@ WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23
 
 - 绑定原车 IVI 音乐服务 `com.ivi.musicplayer.service.MainService`，通过 `IMainService.playSongSheet("bluetooth_song_sheet")` 切入原车蓝牙音乐。
 - 通过 `OemPlayerClient` 访问 `content://com.ivi.musicplayer.services`，获取 `PLAYBACK` 服务，轮询播放状态并转发播放、暂停、上一曲、下一曲、Seek 等控制指令。
-- 支持原车蓝牙曲目信息、封面地址、进度同步；切换超时 8 秒。
+- 支持原车蓝牙曲目信息、封面地址、进度同步；切换超时 8 秒。手机蓝牙稍后连接时会自动重新触发原车蓝牙音源切换并刷新曲目信息。
+- 蓝牙连接状态优先通过与原车音乐/桌面一致的 `com.yftech.btservice.Bluetooth`（`IBtManager.getState(49)`）判断 A2DP 连接，兼容 CQ1301 原车蓝牙栈；服务不可用时回退系统 `BluetoothAdapter` 状态。
 - 针对网易云音乐通过标题发送歌词的行为，仅在歌手、专辑或时长变化时判定为真实切歌，避免标题歌词变化导致进度条归零。
 - 已预留 `NowPlaying.lyricsBase64` 歌词通道，当前蓝牙源尚未填充该数据，界面显示占位提示；网易云等 App 放在标题中的歌词可作为曲目标题展示。
 
@@ -56,6 +63,7 @@ WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23
 
 - 基于系统 `MediaPlayer` 和音频焦点管理实现本地播放。
 - 扫描 MediaStore、外置存储以及车机常见 USB 挂载路径，最多扫描 3000 个音频文件。
+- **媒体库记忆**：首次扫描完成后将曲目元数据、文件大小与修改时间持久化到应用私有目录 `local_library_cache.tsv`；后续启动直接加载缓存，无需重新递归扫描。手动刷新时对文件大小和修改时间未变化的歌曲复用缓存元数据，显著加快增量扫描。
 - 支持格式：`mp3`、`flac`、`wav`、`m4a`、`aac`、`ogg`、`oga`、`opus`。
 - 读取音频元数据与内嵌封面（含 FLAC、ID3 封面解析），自动匹配同目录同名 `.lrc` 歌词文件。
 - 播放进度 500ms 刷新，支持通知栏、MediaSession、界面三端控制。
@@ -72,10 +80,11 @@ WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23
 
 - `BridgeService` 为常驻前台服务，维护 MediaSession、MediaStyle 通知及通知栏控制按钮（上一曲 / 播放暂停 / 下一曲）。
 - 检测到氢桌面 `com.mcar.auto` 时，通过广播 `MediaControlNotify` 上报当前曲源、曲目、播放状态和进度；存在封面与歌词时发送 `musiclrc`。
-- **仪表盘卡片**：绑定 `com.wm.multidisplay/.server.MultiDisplayService`，在 Display 1（1920×480）创建 `Presentation` 卡片，注册自定义 CID `cn.ss0070.cluster`（优先级 189）。显示音源标签、专辑封面、歌曲/电台信息、播放进度和上一曲/播放暂停/下一曲控制；暂停或停止时隐藏卡片并交还原生卡片。
+- **仪表盘卡片**：绑定 `com.wm.multidisplay/.server.MultiDisplayService`，在 Display 1（1920×480）创建 `Presentation` 卡片，注册自定义 CID `cn.ss0070.cluster`（优先级 189）。显示音源标签、专辑封面、歌曲/电台信息、播放进度和上一曲/播放暂停/下一曲控制；服务运行期间保持显示，未播放或等待选曲时也会展示播放界面。
+- **方向盘控制**：直接订阅原车 `Service.Input`（`IInputManager`）媒体按键回调（上一曲 / 播放暂停 / 下一曲等），在本地音乐音源下控制播放；蓝牙音乐与本地广播仍交由原车服务处理，避免重复切歌。
 - 记住上次使用的音源（`bridge_prefs`），开机/重新启动服务后自动恢复。
-- **开机自启动**：注册 `BOOT_COMPLETED` 接收器，开机后启动前台 `BridgeService` 并打开主界面；首次安装后需手动启动一次应用，系统才会向应用发送开机广播。
-- **蓝牙未连接回退**：启动时若上次音源为蓝牙但手机蓝牙音频（A2DP）未连接，默认进入本地音乐且不覆盖已保存的蓝牙偏好；蓝牙播放中断开连接时清空旧曲目信息并回退到本地音乐，避免残留上次连接信息。手动选择蓝牙标签时保持蓝牙页并显示未连接提示。
+- **开机自启动**：注册 `BOOT_COMPLETED` 接收器，开机后在后台启动前台 `BridgeService` 并恢复音源/仪表盘卡片，不自动弹出主界面；首次安装后需手动启动一次应用，系统才会向应用发送开机广播。
+- **蓝牙未连接回退**：启动时若上次音源为蓝牙但手机蓝牙音频（A2DP）未连接，默认进入本地音乐且不覆盖已保存的蓝牙偏好；蓝牙播放中断开连接时清空旧曲目信息并回退到本地音乐，避免残留上次连接信息。回退后若手机蓝牙稍后连接（A2DP 恢复），自动切回蓝牙音乐并刷新曲目信息；期间若手动选择本地/广播或播放本地歌曲，则保留用户选择、不自动切回。手动选择蓝牙标签时保持蓝牙页并显示未连接提示，手机稍后连接后自动重新触发原车蓝牙音源切换并刷新曲目信息。
 - 提供独立的「蓝牙音乐」无界面启动入口（`BluetoothSwitchActivity`），点击后直接触发蓝牙音源切换并提示结果。
 
 ## 架构概览
@@ -90,6 +99,7 @@ BridgeService（前台服务 + MediaSession + 通知）
    │   ├── LocalSource（MediaPlayer + 扫描 + 封面/LRC）
    │   └── RadioSource ── RadioClient / ILocalRadio（原车广播服务）+ yf.sourceswitch
    ├── H2MediaNotifier ── MediaControlNotify ── 氢桌面 com.mcar.auto
+   ├── SteeringWheelKeys ── Service.Input / IInputManager ── 方向盘按键
    └── ClusterController ── MultiDisplayService / Presentation ── Display 1 仪表盘
        └── ClusterCardView（自绘播放卡片）
 ```
@@ -106,16 +116,17 @@ BridgeService（前台服务 + MediaSession + 通知）
 ├── poc.keystore                 # 测试签名证书（保持升级签名一致）
 ├── assets/                      # 内置资源（radio_stations.tsv 电台目录）
 ├── docs/screenshots/            # 威马 EX5 实车界面截图
-├── res/                         # 启动图标与蓝牙快捷入口图标
+├── res/                         # 应用图标（Midnight Glass 主图标与蓝青蓝牙快捷入口图标）
 └── src/
     ├── cn/ss0070/
-    │   ├── MainActivity.java        # 主界面、横竖屏、搜索、播放控制、歌词面板
-    │   ├── BootReceiver.java        # 开机广播：启动前台服务并打开主界面
+    │   ├── MainActivity.java        # 主界面、横竖屏、搜索、分组媒体库、播放控制、歌词面板
+    │   ├── BootReceiver.java        # 开机广播：后台启动前台服务（不弹出界面）
     │   ├── BridgeService.java       # 前台服务、MediaSession、通知、绑定接口
     │   ├── SourceManager.java       # 音源管理与音频焦点
+    │   ├── SteeringWheelKeys.java   # 原车 Service.Input 方向盘按键监听
     │   ├── BluetoothSource.java     # 蓝牙音源桥接（原车服务/Binder）
     │   ├── OemPlayerClient.java     # 原车 IPlayerService 访问封装
-    │   ├── LocalSource.java         # 本地扫描、播放、封面与歌词读取
+    │   ├── LocalSource.java         # 本地扫描、媒体库缓存、播放队列、封面与歌词读取
     │   ├── RadioSource.java         # 本地广播音源
     │   ├── RadioClient.java         # 原车 ILocalRadio Binder 客户端
     │   ├── RadioDirectory.java      # 内置电台目录加载与频率台名匹配
@@ -127,7 +138,7 @@ BridgeService（前台服务 + MediaSession + 通知）
     │   ├── BluetoothSwitchActivity.java # 蓝牙快捷入口
     │   ├── MediaSource.java / NowPlaying.java / SourceType.java
     │   └── Ui.java / LyricsView.java / CoverArtView.java / ArtworkLoader.java
-    │       / SeekControlView.java / TrackRowView.java / EqualizerView.java
+    │       / SeekControlView.java / TrackRowView.java / GroupHeaderView.java / EqualizerView.java
     │       / SourceTabView.java / BackdropView.java / IconView.java
     ├── com/ivi/musicplayer/         # 原车播放服务 Binder 数据类
     └── com/wm/msdcomsdk/            # 仪表盘多屏服务 AIDL 协议类（ICSAidlInterface 等）
@@ -195,10 +206,10 @@ adb install -r BtAutoSwitch.apk
 3. 顶部标签可切换蓝牙音乐 / 本地音乐 / 本地广播。
 4. 点击右上角旋转按钮循环切换 `自动旋转 → 横屏 → 竖屏`。
 5. 竖屏点击专辑封面可切换显示歌词，点击歌词返回封面。
-6. 在本地播放列表搜索框可按歌名/歌手过滤，点击歌曲即可播放。
+6. 在本地播放列表可在「目录 / 专辑 / 歌手」之间切换分组，点击分组标题展开或收起；搜索框支持按歌名、歌手、专辑或目录过滤，点击歌曲即可播放并更新当前分组播放队列。
 7. 桌面上的「蓝牙音乐」图标可一键触发蓝牙音源切换，无需打开主界面。
 8. 安装氢桌面（`com.mcar.auto`）后，应用会通过 `MediaControlNotify` 向其同步播放信息、封面和歌词。
-9. 播放本地音乐、蓝牙音乐或广播时，车辆仪表盘（Display 1）会显示对应的播放卡片。
+9. 播放本地音乐、蓝牙音乐或广播时，车辆仪表盘（Display 1）会显示对应的播放卡片；本地音乐播放时方向盘媒体按键可控制上一曲、播放暂停和下一曲。
 
 ## 权限
 
@@ -207,12 +218,12 @@ adb install -r BtAutoSwitch.apk
 | `android.permission.READ_EXTERNAL_STORAGE` | 扫描本地音频、封面与 `.lrc` 歌词文件 |
 | `android.permission.INTERNET` | 加载远程专辑封面地址 |
 | `android.permission.BLUETOOTH` | 查询手机蓝牙 A2DP 连接状态，决定蓝牙/本地音源回退 |
-| `android.permission.RECEIVE_BOOT_COMPLETED` | 开机后自动启动车载音乐服务与界面 |
+| `android.permission.RECEIVE_BOOT_COMPLETED` | 开机后后台自动启动车载音乐服务与仪表盘卡片 |
 
 ## 已知限制与注意事项
 
 - 仅适配威马 EX5 车机（CQ1301 主机，Android 6.0.1，API 23），使用纯框架 API，无 AndroidX 依赖；其他车型或主机固件不保证兼容。
-- 蓝牙连接判断使用系统 `BluetoothAdapter` 的 A2DP / A2DP_SINK（若存在）连接状态，需在 CQ1301 实车确认该接口是否与原车蓝牙栈一致；首次安装后需手动打开一次应用，`BOOT_COMPLETED` 才会生效。
+- 蓝牙连接判断优先通过与原车音乐/桌面一致的原车 `com.yftech.btservice.Bluetooth`（`IBtManager.getState(49)`）查询 A2DP 连接状态，原车服务不可用时回退到系统 `BluetoothAdapter` 的 A2DP / A2DP_SINK（若存在）连接状态；首次安装后需手动打开一次应用，`BOOT_COMPLETED` 才会生效。
 - 蓝牙桥接依赖威马 EX5 原车 `com.ivi.musicplayer` 服务及其 Binder 协议，广播依赖原车 `com.yftech.RadioService` 与 `yf.sourceswitch`，氢桌面通知依赖 `com.mcar.auto` 的 `MediaControlNotify` 广播，仪表盘依赖 `com.wm.multidisplay` 的 `MultiDisplayService`，均属于车型/固件相关接口。
 - 蓝牙歌词展示链路已预留，但当前蓝牙源不提供独立歌词数据；本地同名 `.lrc` 歌词可直接显示，网易云等放在标题中的歌词按曲目标题展示。
 - 内置电台目录沿用原车 `radiodata.db` 数据，部分电台改频或更名后可能存在名称滞后；匹配依赖扫描到的频率集合推断所在城市。

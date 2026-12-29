@@ -22,11 +22,15 @@ import android.util.Base64;
 import android.util.Log;
 
 import java.io.ByteArrayOutputStream;
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
 import java.io.EOFException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.charset.Charset;
@@ -36,6 +40,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -50,6 +55,8 @@ public final class LocalSource implements MediaSource {
     private static final int MAX_LRC_BYTES = 1024 * 1024;
     private static final int MAX_ARTWORK_BYTES = 8 * 1024 * 1024;
     private static final int ARTWORK_SIZE = 400;
+    private static final String LIBRARY_CACHE_FILE = "local_library_cache.tsv";
+    private static final String LIBRARY_CACHE_HEADER = "WM-MUSIC-LIBRARY-1";
 
     public static final class Track {
         public final String path;
@@ -58,15 +65,51 @@ public final class LocalSource implements MediaSource {
         public final String album;
         public final String mediaId;
         public final long durationMs;
+        public final long fileSize;
+        public final long lastModified;
+        public final String folder;
 
         Track(String path, String title, String artist, String album,
               String mediaId, long durationMs) {
-            this.path = path;
-            this.title = title;
-            this.artist = artist;
-            this.album = album;
-            this.mediaId = mediaId;
+            this(path, title, artist, album, mediaId, durationMs, 0L, 0L);
+        }
+
+        Track(String path, String title, String artist, String album,
+              String mediaId, long durationMs, long fileSize, long lastModified) {
+            this.path = path != null ? path : "";
+            this.title = title != null ? title : "";
+            this.artist = artist != null ? artist : "";
+            this.album = album != null ? album : "";
+            this.mediaId = mediaId != null ? mediaId : "local:" + this.path;
             this.durationMs = durationMs;
+            this.fileSize = fileSize;
+            this.lastModified = lastModified;
+            String parent = new File(this.path).getParent();
+            this.folder = parent != null ? parent : "";
+        }
+
+        public String folderLabel() {
+            if (folder.length() == 0) {
+                return "未知目录";
+            }
+            if ("/storage/emulated/0".equals(folder)
+                    || "/storage/self/primary".equals(folder)
+                    || "/storage/emulated/legacy".equals(folder)) {
+                return "内部存储";
+            }
+            String[] roots = new String[]{
+                    "/storage/emulated/0/", "/storage/self/primary/",
+                    "/storage/emulated/legacy/", "/storage/",
+                    "/mnt/media_rw/", "/mnt/usb/", "/mnt/usbhost/",
+                    "/mnt/usbhost1/", "/mnt/udisk/"
+            };
+            for (String root : roots) {
+                if (folder.startsWith(root)) {
+                    String label = folder.substring(root.length());
+                    return label.length() > 0 ? label : "根目录";
+                }
+            }
+            return folder;
         }
 
         @Override
@@ -94,6 +137,7 @@ public final class LocalSource implements MediaSource {
     private boolean scanning;
 
     private List<Track> tracks = new ArrayList<>();
+    private List<Track> queue = new ArrayList<>();
     private String libraryStatus = "尚未扫描本地音乐";
 
     private int currentIndex = -1;
@@ -119,6 +163,7 @@ public final class LocalSource implements MediaSource {
         this.context = context.getApplicationContext();
         this.mainHandler = mainHandler;
         this.workerHandler = workerHandler;
+        loadLibraryCache();
     }
 
     @Override
@@ -153,6 +198,9 @@ public final class LocalSource implements MediaSource {
         } else if (currentTrack != null) {
             emitState();
         } else {
+            if (queue.isEmpty()) {
+                queue = new ArrayList<>(tracks);
+            }
             emitWaiting("请选择本地歌曲");
         }
     }
@@ -191,8 +239,11 @@ public final class LocalSource implements MediaSource {
             }
             return;
         }
-        if (!tracks.isEmpty()) {
-            int index = currentIndex >= 0 && currentIndex < tracks.size() ? currentIndex : 0;
+        if (queue.isEmpty() && !tracks.isEmpty()) {
+            queue = new ArrayList<>(tracks);
+        }
+        if (!queue.isEmpty()) {
+            int index = currentIndex >= 0 && currentIndex < queue.size() ? currentIndex : 0;
             playTrack(index);
         }
     }
@@ -230,11 +281,11 @@ public final class LocalSource implements MediaSource {
 
     @Override
     public void next() {
-        if (tracks.isEmpty()) {
+        if (queue.isEmpty()) {
             return;
         }
         int index = currentIndex + 1;
-        if (index >= tracks.size()) {
+        if (index >= queue.size()) {
             index = 0;
         }
         playTrack(index);
@@ -242,12 +293,12 @@ public final class LocalSource implements MediaSource {
 
     @Override
     public void previous() {
-        if (tracks.isEmpty()) {
+        if (queue.isEmpty()) {
             return;
         }
         int index = currentIndex - 1;
         if (index < 0) {
-            index = tracks.size() - 1;
+            index = queue.size() - 1;
         }
         playTrack(index);
     }
@@ -306,10 +357,14 @@ public final class LocalSource implements MediaSource {
         scanning = true;
         libraryStatus = "正在扫描本地音乐…";
         emitLibrary();
+        if (active) {
+            emitWaiting(libraryStatus);
+        }
         workerHandler.post(new Runnable() {
             @Override
             public void run() {
                 final List<Track> found = scanStorage();
+                saveLibraryCache(found);
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -317,7 +372,23 @@ public final class LocalSource implements MediaSource {
                             return;
                         }
                         scanning = false;
+                        String currentPath = currentTrack != null ? currentTrack.path : null;
                         tracks = found;
+                        queue = new ArrayList<>(found);
+                        if (currentPath != null) {
+                            boolean retained = false;
+                            for (int i = 0; i < queue.size(); i++) {
+                                if (currentPath.equals(queue.get(i).path)) {
+                                    currentTrack = queue.get(i);
+                                    currentIndex = i;
+                                    retained = true;
+                                    break;
+                                }
+                            }
+                            if (!retained) {
+                                currentIndex = -1;
+                            }
+                        }
                         if (found.isEmpty()) {
                             libraryStatus = "未找到本地音乐文件";
                         } else {
@@ -333,12 +404,57 @@ public final class LocalSource implements MediaSource {
         });
     }
 
+    boolean playQueue(List<String> paths, String startPath) {
+        if (released || paths == null || paths.isEmpty()) {
+            return false;
+        }
+        Map<String, Track> byPath = new HashMap<>();
+        for (Track track : tracks) {
+            if (track != null) {
+                byPath.put(track.path, track);
+            }
+        }
+        List<Track> newQueue = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int startIndex = -1;
+        for (String path : paths) {
+            if (path == null || !seen.add(path)) {
+                continue;
+            }
+            Track track = byPath.get(path);
+            if (track == null) {
+                continue;
+            }
+            if (path.equals(startPath)) {
+                startIndex = newQueue.size();
+            }
+            newQueue.add(track);
+        }
+        if (newQueue.isEmpty()) {
+            return false;
+        }
+        queue = newQueue;
+        if (startIndex < 0 && startPath != null) {
+            for (int i = 0; i < queue.size(); i++) {
+                if (startPath.equals(queue.get(i).path)) {
+                    startIndex = i;
+                    break;
+                }
+            }
+        }
+        if (startIndex < 0) {
+            startIndex = 0;
+        }
+        playTrack(startIndex);
+        return true;
+    }
+
     void playTrack(int index) {
-        if (released || index < 0 || index >= tracks.size()) {
+        if (released || index < 0 || index >= queue.size()) {
             return;
         }
         currentIndex = index;
-        currentTrack = tracks.get(index);
+        currentTrack = queue.get(index);
         currentLyrics = "";
         currentArtworkUrl = "";
         mainHandler.removeCallbacks(progressTask);
@@ -420,7 +536,7 @@ public final class LocalSource implements MediaSource {
             return;
         }
         int nextIndex = currentIndex + 1;
-        if (nextIndex >= 0 && nextIndex < tracks.size()) {
+        if (nextIndex >= 0 && nextIndex < queue.size()) {
             playTrack(nextIndex);
         } else {
             emitState();
@@ -505,6 +621,12 @@ public final class LocalSource implements MediaSource {
     }
 
     private List<Track> scanStorage() {
+        Map<String, Track> existing = new HashMap<>();
+        for (Track track : tracks) {
+            if (track != null) {
+                existing.put(track.path, track);
+            }
+        }
         Map<String, Track> byPath = new LinkedHashMap<>();
         queryMediaStore(byPath);
         Set<String> visited = new HashSet<>();
@@ -512,7 +634,7 @@ public final class LocalSource implements MediaSource {
 
         File external = Environment.getExternalStorageDirectory();
         if (external != null && external.exists()) {
-            scanDirectory(external, 3, byPath, visited, fileBudget);
+            scanDirectory(external, 3, byPath, visited, fileBudget, existing);
         }
         File storage = new File("/storage");
         File[] storageChildren = safeList(storage);
@@ -522,14 +644,14 @@ public final class LocalSource implements MediaSource {
                 if ("emulated".equals(name) || "self".equals(name)) {
                     continue;
                 }
-                scanDirectory(child, 4, byPath, visited, fileBudget);
+                scanDirectory(child, 4, byPath, visited, fileBudget, existing);
             }
         }
         File mediaRw = new File("/mnt/media_rw");
         File[] mediaRwChildren = safeList(mediaRw);
         if (mediaRwChildren != null) {
             for (File child : mediaRwChildren) {
-                scanDirectory(child, 5, byPath, visited, fileBudget);
+                scanDirectory(child, 5, byPath, visited, fileBudget, existing);
             }
         }
         String[] extraRoots = new String[]{
@@ -539,17 +661,12 @@ public final class LocalSource implements MediaSource {
         for (String root : extraRoots) {
             File f = new File(root);
             if (f.exists()) {
-                scanDirectory(f, 4, byPath, visited, fileBudget);
+                scanDirectory(f, 4, byPath, visited, fileBudget, existing);
             }
         }
 
         List<Track> result = new ArrayList<>(byPath.values());
-        Collections.sort(result, new Comparator<Track>() {
-            @Override
-            public int compare(Track a, Track b) {
-                return a.title.compareToIgnoreCase(b.title);
-            }
-        });
+        sortTracks(result);
         return result;
     }
 
@@ -600,7 +717,7 @@ public final class LocalSource implements MediaSource {
                     duration = 0;
                 }
                 byPath.put(path, new Track(path, title, artist, album,
-                        "local:" + path, duration));
+                        "local:" + path, duration, file.length(), file.lastModified()));
             }
         } catch (Throwable t) {
             Log.w(TAG, "MediaStore audio query failed", t);
@@ -615,7 +732,8 @@ public final class LocalSource implements MediaSource {
     }
 
     private void scanDirectory(File dir, int depth, Map<String, Track> byPath,
-                               Set<String> visited, int[] fileBudget) {
+                               Set<String> visited, int[] fileBudget,
+                               Map<String, Track> existingByPath) {
         if (dir == null || depth < 0 || fileBudget[0] <= 0) {
             return;
         }
@@ -642,7 +760,7 @@ public final class LocalSource implements MediaSource {
             }
             if (file.isDirectory()) {
                 if (depth > 0 && !"Android".equals(name)) {
-                    scanDirectory(file, depth - 1, byPath, visited, fileBudget);
+                    scanDirectory(file, depth - 1, byPath, visited, fileBudget, existingByPath);
                 }
                 continue;
             }
@@ -654,6 +772,14 @@ public final class LocalSource implements MediaSource {
                 continue;
             }
             fileBudget[0]--;
+            long size = file.length();
+            long modified = file.lastModified();
+            Track cached = existingByPath != null ? existingByPath.get(path) : null;
+            if (cached != null && size > 0 && cached.fileSize == size
+                    && cached.lastModified == modified) {
+                byPath.put(path, cached);
+                continue;
+            }
             Track track = readTrackFromFile(file);
             if (track != null) {
                 byPath.put(path, track);
@@ -692,7 +818,155 @@ public final class LocalSource implements MediaSource {
             } catch (Throwable ignored) {
             }
         }
-        return new Track(path, title, artist, album, "local:" + path, duration);
+        return new Track(path, title, artist, album, "local:" + path, duration,
+                file.length(), file.lastModified());
+    }
+
+    private static void sortTracks(List<Track> list) {
+        Collections.sort(list, new Comparator<Track>() {
+            @Override
+            public int compare(Track a, Track b) {
+                int result = a.title.compareToIgnoreCase(b.title);
+                if (result != 0) {
+                    return result;
+                }
+                return a.path.compareToIgnoreCase(b.path);
+            }
+        });
+    }
+
+    private void loadLibraryCache() {
+        File file = new File(context.getFilesDir(), LIBRARY_CACHE_FILE);
+        if (!file.exists()) {
+            return;
+        }
+        List<Track> loaded = new ArrayList<>();
+        BufferedReader reader = null;
+        try {
+            reader = new BufferedReader(new InputStreamReader(
+                    new FileInputStream(file), Charset.forName("UTF-8")));
+            String header = reader.readLine();
+            if (header == null || !LIBRARY_CACHE_HEADER.equals(header.trim())) {
+                Log.w(TAG, "Local library cache header mismatch");
+                return;
+            }
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (line.length() == 0 || line.startsWith("#")) {
+                    continue;
+                }
+                String[] parts = line.split("\t", -1);
+                if (parts.length < 8) {
+                    continue;
+                }
+                try {
+                    String path = decodeField(parts[0]);
+                    if (path.length() == 0 || !isAudioFile(path)) {
+                        continue;
+                    }
+                    String title = decodeField(parts[1]);
+                    String artist = decodeField(parts[2]);
+                    String album = decodeField(parts[3]);
+                    String mediaId = decodeField(parts[4]);
+                    long duration = Long.parseLong(parts[5]);
+                    long size = Long.parseLong(parts[6]);
+                    long modified = Long.parseLong(parts[7]);
+                    loaded.add(new Track(path, title, artist, album, mediaId,
+                            Math.max(0, duration), size, modified));
+                } catch (Throwable t) {
+                    Log.d(TAG, "Skip malformed library cache row");
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Local library cache load failed", t);
+            return;
+        } finally {
+            if (reader != null) {
+                try {
+                    reader.close();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        sortTracks(loaded);
+        tracks = loaded;
+        queue = new ArrayList<>(loaded);
+        if (!loaded.isEmpty()) {
+            libraryStatus = "共找到 " + loaded.size() + " 首本地音乐";
+        }
+        Log.d(TAG, "Local library cache loaded count=" + loaded.size());
+    }
+
+    private void saveLibraryCache(List<Track> list) {
+        File target = new File(context.getFilesDir(), LIBRARY_CACHE_FILE);
+        File temp = new File(context.getFilesDir(), LIBRARY_CACHE_FILE + ".tmp");
+        BufferedWriter writer = null;
+        try {
+            writer = new BufferedWriter(new OutputStreamWriter(
+                    new FileOutputStream(temp), Charset.forName("UTF-8")));
+            writer.write(LIBRARY_CACHE_HEADER);
+            writer.newLine();
+            if (list != null) {
+                for (Track track : list) {
+                    if (track == null) {
+                        continue;
+                    }
+                    writer.write(encodeField(track.path));
+                    writer.write('\t');
+                    writer.write(encodeField(track.title));
+                    writer.write('\t');
+                    writer.write(encodeField(track.artist));
+                    writer.write('\t');
+                    writer.write(encodeField(track.album));
+                    writer.write('\t');
+                    writer.write(encodeField(track.mediaId));
+                    writer.write('\t');
+                    writer.write(Long.toString(track.durationMs));
+                    writer.write('\t');
+                    writer.write(Long.toString(track.fileSize));
+                    writer.write('\t');
+                    writer.write(Long.toString(track.lastModified));
+                    writer.newLine();
+                }
+            }
+            writer.flush();
+            writer.close();
+            writer = null;
+            if (!temp.renameTo(target)) {
+                if (target.exists()) {
+                    target.delete();
+                }
+                if (!temp.renameTo(target)) {
+                    temp.delete();
+                    Log.w(TAG, "Local library cache rename failed");
+                    return;
+                }
+            }
+            Log.d(TAG, "Local library cache saved count="
+                    + (list != null ? list.size() : 0));
+        } catch (Throwable t) {
+            Log.w(TAG, "Local library cache save failed", t);
+            if (writer != null) {
+                try {
+                    writer.close();
+                } catch (Throwable ignored) {
+                }
+            }
+            temp.delete();
+        }
+    }
+
+    private static String encodeField(String value) {
+        String safe = value != null ? value : "";
+        return Base64.encodeToString(safe.getBytes(Charset.forName("UTF-8")),
+                Base64.NO_WRAP);
+    }
+
+    private static String decodeField(String value) {
+        if (value == null || value.length() == 0) {
+            return "";
+        }
+        return new String(Base64.decode(value, Base64.NO_WRAP), Charset.forName("UTF-8"));
     }
 
     private static File[] safeList(File dir) {

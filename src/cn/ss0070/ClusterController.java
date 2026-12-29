@@ -169,8 +169,6 @@ final class ClusterController {
         }
         currentState = state;
         boolean shouldShow = state != null
-                && state.title != null && state.title.trim().length() > 0
-                && state.playing
                 && subDispMode != 1;
         if (cardView != null && state != null) {
             cardView.setState(state);

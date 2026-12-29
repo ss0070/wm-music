@@ -3,7 +3,13 @@ package cn.ss0070;
 import android.app.Notification;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.bluetooth.BluetoothA2dp;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -31,6 +37,7 @@ public class BridgeService extends Service {
     private static final String PREF_ACTIVE_SOURCE = "active_source";
 
     private static final int NOTIFICATION_ID = 1001;
+    private static final long BLUETOOTH_RESTORE_POLL_MS = 1000L;
 
     private static final long SESSION_ACTIONS =
             PlaybackState.ACTION_PLAY
@@ -65,6 +72,7 @@ public class BridgeService extends Service {
     private SourceManager sourceManager;
     private H2MediaNotifier h2Notifier;
     private ClusterController clusterController;
+    private SteeringWheelKeys steeringWheelKeys;
 
     private MediaSession session;
     private UiListener uiListener;
@@ -89,6 +97,32 @@ public class BridgeService extends Service {
     private String lastNotifTitle = "";
     private String lastNotifText = "";
     private boolean lastNotifPlaying;
+    private boolean bluetoothReceiverRegistered;
+
+    private final Runnable bluetoothRestoreTask = new Runnable() {
+        @Override
+        public void run() {
+            if (!shouldRestoreBluetoothSource()) {
+                return;
+            }
+            if (BluetoothSource.isBluetoothAudioConnected()) {
+                restoreBluetoothSource();
+            } else if (mainHandler != null) {
+                mainHandler.postDelayed(this, BLUETOOTH_RESTORE_POLL_MS);
+            }
+        }
+    };
+
+    private final BroadcastReceiver bluetoothConnectionReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String action = intent != null ? intent.getAction() : null;
+            Log.d(TAG, "Bluetooth broadcast " + action);
+            if (shouldRestoreBluetoothSource() && BluetoothSource.isBluetoothAudioConnected()) {
+                restoreBluetoothSource();
+            }
+        }
+    };
 
     @Override
     public void onCreate() {
@@ -116,6 +150,7 @@ public class BridgeService extends Service {
                     uiListener.onNowPlaying(currentState);
                 }
                 Log.d(TAG, "Active source=" + source.key);
+                scheduleBluetoothSourceRestore();
             }
 
             @Override
@@ -137,6 +172,14 @@ public class BridgeService extends Service {
                 }
             }
         });
+        IntentFilter bluetoothFilter = new IntentFilter();
+        bluetoothFilter.addAction(BluetoothAdapter.ACTION_STATE_CHANGED);
+        bluetoothFilter.addAction(BluetoothAdapter.ACTION_CONNECTION_STATE_CHANGED);
+        bluetoothFilter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
+        bluetoothFilter.addAction(BluetoothDevice.ACTION_ACL_CONNECTED);
+        bluetoothFilter.addAction("android.bluetooth.a2dp-sink.profile.action.CONNECTION_STATE_CHANGED");
+        registerReceiver(bluetoothConnectionReceiver, bluetoothFilter);
+        bluetoothReceiverRegistered = true;
         createMediaSession();
         clusterController = new ClusterController(this, mainHandler, new ClusterController.ControlListener() {
             @Override
@@ -155,6 +198,53 @@ public class BridgeService extends Service {
             }
         });
         clusterController.start();
+        steeringWheelKeys = new SteeringWheelKeys(mainHandler, new SteeringWheelKeys.Listener() {
+            @Override
+            public void onPrevious() {
+                if (canHandleSteeringKey("previous") && sourceManager != null) {
+                    sourceManager.previous();
+                }
+            }
+
+            @Override
+            public void onPlayPause() {
+                if (canHandleSteeringKey("playPause")) {
+                    togglePlayPause();
+                }
+            }
+
+            @Override
+            public void onNext() {
+                if (canHandleSteeringKey("next") && sourceManager != null) {
+                    sourceManager.next();
+                }
+            }
+
+            @Override
+            public void onPlay() {
+                if (canHandleSteeringKey("play") && sourceManager != null) {
+                    sourceManager.play();
+                }
+            }
+
+            @Override
+            public void onPause() {
+                if (canHandleSteeringKey("pause") && sourceManager != null) {
+                    sourceManager.pause();
+                }
+            }
+        });
+        steeringWheelKeys.start();
+    }
+
+    private boolean canHandleSteeringKey(String action) {
+        SourceType source = sourceManager != null ? sourceManager.getActiveSource() : null;
+        if (source == SourceType.LOCAL) {
+            return true;
+        }
+        // OEM music and radio services subscribe to Service.Input and handle their own keys.
+        Log.d(TAG, "Steering " + action + " ignored for source=" + source);
+        return false;
     }
 
     private void createMediaSession() {
@@ -258,6 +348,20 @@ public class BridgeService extends Service {
 
     @Override
     public void onDestroy() {
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(bluetoothRestoreTask);
+        }
+        if (bluetoothReceiverRegistered) {
+            try {
+                unregisterReceiver(bluetoothConnectionReceiver);
+            } catch (Throwable ignored) {
+            }
+            bluetoothReceiverRegistered = false;
+        }
+        if (steeringWheelKeys != null) {
+            steeringWheelKeys.stop();
+            steeringWheelKeys = null;
+        }
         if (clusterController != null) {
             clusterController.destroy();
             clusterController = null;
@@ -307,8 +411,43 @@ public class BridgeService extends Service {
     }
 
     public void setActiveSource(SourceType type, boolean switchOem) {
-        if (sourceManager != null) {
-            sourceManager.setActiveSource(type, switchOem);
+        if (sourceManager == null) {
+            return;
+        }
+        if (type == null) {
+            type = SourceType.BLUETOOTH;
+        }
+        if (sourceManager.getActiveSource() == type) {
+            saveActiveSource(type);
+        }
+        sourceManager.setActiveSource(type, switchOem);
+        scheduleBluetoothSourceRestore();
+    }
+
+    private boolean shouldRestoreBluetoothSource() {
+        return sourceManager != null
+                && sourceManager.getActiveSource() == SourceType.LOCAL
+                && loadActiveSource() == SourceType.BLUETOOTH;
+    }
+
+    private void restoreBluetoothSource() {
+        if (!shouldRestoreBluetoothSource()) {
+            return;
+        }
+        Log.d(TAG, "Bluetooth audio connected, restoring bluetooth source");
+        if (mainHandler != null) {
+            mainHandler.removeCallbacks(bluetoothRestoreTask);
+        }
+        sourceManager.setActiveSource(SourceType.BLUETOOTH, true);
+    }
+
+    private void scheduleBluetoothSourceRestore() {
+        if (mainHandler == null) {
+            return;
+        }
+        mainHandler.removeCallbacks(bluetoothRestoreTask);
+        if (shouldRestoreBluetoothSource() && !BluetoothSource.isBluetoothAudioConnected()) {
+            mainHandler.postDelayed(bluetoothRestoreTask, BLUETOOTH_RESTORE_POLL_MS);
         }
     }
 
@@ -347,7 +486,7 @@ public class BridgeService extends Service {
             return;
         }
         boolean playing = currentState != null && currentState.playing;
-        Log.d(TAG, "cluster togglePlayPause playing=" + playing);
+        Log.d(TAG, "togglePlayPause playing=" + playing);
         if (playing) {
             sourceManager.pause();
         } else {
@@ -357,6 +496,10 @@ public class BridgeService extends Service {
 
     public boolean playLocalTrack(int index) {
         return sourceManager != null && sourceManager.playLocalTrack(index);
+    }
+
+    public boolean playLocalQueue(List<String> paths, String startPath) {
+        return sourceManager != null && sourceManager.playLocalQueue(paths, startPath);
     }
 
     public void rescanLocal() {

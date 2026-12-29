@@ -38,8 +38,14 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
 
 public class MainActivity extends Activity {
     private static final int REQUEST_STORAGE = 100;
@@ -47,9 +53,13 @@ public class MainActivity extends Activity {
     private static final String UI_PREFS = "player_ui_prefs";
     private static final String PREF_ORIENTATION = "orientation_mode";
     private static final String PREF_PLAYLIST_COLLAPSED = "playlist_collapsed";
+    private static final String PREF_LIBRARY_MODE = "library_mode";
     private static final int ORIENT_AUTO = 0;
     private static final int ORIENT_LANDSCAPE = 1;
     private static final int ORIENT_PORTRAIT = 2;
+    private static final int LIBRARY_MODE_FOLDER = 0;
+    private static final int LIBRARY_MODE_ALBUM = 1;
+    private static final int LIBRARY_MODE_ARTIST = 2;
     private static final long AUTO_ORIENTATION_DEBOUNCE_MS = 650L;
     private static final int AUTO_ORIENTATION_HYSTERESIS_DEG = 15;
 
@@ -61,6 +71,7 @@ public class MainActivity extends Activity {
     private boolean portraitLyricsVisible;
     private boolean playlistCollapsed;
     private int orientationMode = ORIENT_AUTO;
+    private int libraryMode = LIBRARY_MODE_FOLDER;
     private int lastConfigOrientation = Configuration.ORIENTATION_PORTRAIT;
     private int lastAutoOrientation = Configuration.ORIENTATION_PORTRAIT;
     private int pendingAutoOrientation = Configuration.ORIENTATION_UNDEFINED;
@@ -73,6 +84,11 @@ public class MainActivity extends Activity {
     private RadioState radioState = new RadioState();
     private List<LocalSource.Track> localTracks = new ArrayList<>();
     private final List<LocalSource.Track> visibleTracks = new ArrayList<>();
+    private final List<TrackGroup> trackGroups = new ArrayList<>();
+    private final List<LibraryRow> libraryRows = new ArrayList<>();
+    private final Set<String> collapsedGroups = new HashSet<>();
+    private final FrameLayout[] libraryModeTabs = new FrameLayout[3];
+    private final TextView[] libraryModeLabels = new TextView[3];
     private String libraryStatus = "";
     private String searchQuery = "";
     private String lastAppliedLyrics = null;
@@ -202,6 +218,10 @@ public class MainActivity extends Activity {
         SharedPreferences uiPrefs = getSharedPreferences(UI_PREFS, MODE_PRIVATE);
         orientationMode = uiPrefs.getInt(PREF_ORIENTATION, ORIENT_AUTO);
         playlistCollapsed = uiPrefs.getBoolean(PREF_PLAYLIST_COLLAPSED, true);
+        libraryMode = uiPrefs.getInt(PREF_LIBRARY_MODE, LIBRARY_MODE_FOLDER);
+        if (libraryMode < LIBRARY_MODE_FOLDER || libraryMode > LIBRARY_MODE_ARTIST) {
+            libraryMode = LIBRARY_MODE_FOLDER;
+        }
         Configuration config = getResources().getConfiguration();
         lastConfigOrientation = config.orientation;
         lastAutoOrientation = config.orientation;
@@ -1065,7 +1085,7 @@ public class MainActivity extends Activity {
         searchBox.addView(searchIcon, new LinearLayout.LayoutParams(searchIconSize, searchIconSize));
 
         searchEdit = new EditText(this);
-        searchEdit.setHint("搜索歌曲、歌手");
+        searchEdit.setHint("搜索歌曲、歌手、专辑、目录");
         Ui.textSize(searchEdit, this, 12f);
         searchEdit.setTextColor(Ui.TEXT_PRIMARY);
         searchEdit.setHintTextColor(Ui.TEXT_TERTIARY);
@@ -1093,7 +1113,11 @@ public class MainActivity extends Activity {
 
             @Override
             public void afterTextChanged(Editable s) {
-                searchQuery = s != null ? s.toString() : "";
+                String nextQuery = s != null ? s.toString() : "";
+                if (!nextQuery.trim().equals(searchQuery.trim()) && !collapsedGroups.isEmpty()) {
+                    collapsedGroups.clear();
+                }
+                searchQuery = nextQuery;
                 refreshLocalList();
             }
         });
@@ -1148,8 +1172,17 @@ public class MainActivity extends Activity {
         card.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        playlistBody = body;
+
+        LinearLayout modeBar = buildLibraryModeBar();
+        LinearLayout.LayoutParams modeLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 30f));
+        modeLp.topMargin = Ui.dp(this, 6f);
+        body.addView(modeBar, modeLp);
+
         FrameLayout listWrap = new FrameLayout(this);
-        playlistBody = listWrap;
         listView = new ListView(this);
         listView.setBackground(null);
         listView.setDivider(null);
@@ -1178,9 +1211,79 @@ public class MainActivity extends Activity {
 
         LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        listLp.topMargin = Ui.dp(this, 6f);
-        card.addView(listWrap, listLp);
+        listLp.topMargin = Ui.dp(this, 4f);
+        body.addView(listWrap, listLp);
+
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        bodyLp.topMargin = Ui.dp(this, 6f);
+        card.addView(body, bodyLp);
         return card;
+    }
+
+    private LinearLayout buildLibraryModeBar() {
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        int pad = Ui.dp(this, 3f);
+        bar.setPadding(pad, pad, pad, pad);
+        bar.setBackground(Ui.roundedStroke(
+                0xFF0E1628, Ui.dp(this, 14f), 0x337C9CC7, Ui.dp(this, 1f)));
+
+        String[] labels = new String[]{"目录", "专辑", "歌手"};
+        for (int i = 0; i < labels.length; i++) {
+            final int mode = i;
+            FrameLayout tab = new FrameLayout(this);
+            tab.setClickable(true);
+            tab.setFocusable(true);
+            tab.setContentDescription(labels[i]);
+            TextView label = Ui.text(this, labels[i], 11f, Ui.TEXT_SECONDARY, Ui.medium());
+            label.setGravity(Gravity.CENTER);
+            tab.addView(label, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
+            tab.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    setLibraryMode(mode);
+                }
+            });
+            LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            bar.addView(tab, tabLp);
+            libraryModeTabs[i] = tab;
+            libraryModeLabels[i] = label;
+        }
+        updateLibraryModeTabs();
+        return bar;
+    }
+
+    private void setLibraryMode(int mode) {
+        if (libraryMode == mode) {
+            return;
+        }
+        libraryMode = mode;
+        collapsedGroups.clear();
+        getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .edit()
+                .putInt(PREF_LIBRARY_MODE, libraryMode)
+                .apply();
+        refreshLocalList();
+    }
+
+    private void updateLibraryModeTabs() {
+        for (int i = 0; i < libraryModeTabs.length; i++) {
+            FrameLayout tab = libraryModeTabs[i];
+            TextView label = libraryModeLabels[i];
+            if (tab == null || label == null) {
+                continue;
+            }
+            boolean selected = i == libraryMode;
+            tab.setSelected(selected);
+            tab.setBackground(selected
+                    ? Ui.rippleRound(this, 0x3337D6C4, 0x6637D6C4, 10f, 1f)
+                    : Ui.rippleRound(this, 0x00000000, 0, 10f, 0f));
+            label.setTextColor(selected ? Ui.ACCENT : Ui.TEXT_SECONDARY);
+        }
     }
 
     private LinearLayout buildPlaylistToggle() {
@@ -1478,9 +1581,12 @@ public class MainActivity extends Activity {
 
     private void refreshLocalList() {
         filterTracks();
+        buildGroups();
+        buildLibraryRows();
         if (adapter != null) {
-            adapter.setTracks(visibleTracks);
+            adapter.setRows(libraryRows);
         }
+        updateLibraryModeTabs();
         updateListInfo();
         updateEmptyView();
     }
@@ -1492,10 +1598,85 @@ public class MainActivity extends Activity {
             if (query.isEmpty()
                     || containsIgnoreCase(track.title, query)
                     || containsIgnoreCase(track.artist, query)
-                    || containsIgnoreCase(track.album, query)) {
+                    || containsIgnoreCase(track.album, query)
+                    || containsIgnoreCase(track.folder, query)
+                    || containsIgnoreCase(track.folderLabel(), query)) {
                 visibleTracks.add(track);
             }
         }
+    }
+
+    private void buildGroups() {
+        trackGroups.clear();
+        Map<String, TrackGroup> byKey = new LinkedHashMap<>();
+        for (LocalSource.Track track : visibleTracks) {
+            String key;
+            String title;
+            if (libraryMode == LIBRARY_MODE_ALBUM) {
+                String album = clean(track.album);
+                key = "album:" + album.toLowerCase(Locale.ROOT);
+                title = album.length() > 0 ? album : "未知专辑";
+            } else if (libraryMode == LIBRARY_MODE_ARTIST) {
+                String artist = clean(track.artist);
+                key = "artist:" + artist.toLowerCase(Locale.ROOT);
+                title = artist.length() > 0 ? artist : "未知歌手";
+            } else {
+                String folder = track.folder != null ? track.folder : "";
+                key = "folder:" + folder;
+                title = track.folderLabel();
+            }
+            TrackGroup group = byKey.get(key);
+            if (group == null) {
+                group = new TrackGroup(key, title);
+                byKey.put(key, group);
+            }
+            group.tracks.add(track);
+        }
+        trackGroups.addAll(byKey.values());
+        Collections.sort(trackGroups, new Comparator<TrackGroup>() {
+            @Override
+            public int compare(TrackGroup a, TrackGroup b) {
+                int unknownA = a.title.startsWith("未知") ? 1 : 0;
+                int unknownB = b.title.startsWith("未知") ? 1 : 0;
+                if (unknownA != unknownB) {
+                    return unknownA - unknownB;
+                }
+                int result = a.title.compareToIgnoreCase(b.title);
+                if (result != 0) {
+                    return result;
+                }
+                return a.key.compareTo(b.key);
+            }
+        });
+        for (TrackGroup group : trackGroups) {
+            group.collapsed = collapsedGroups.contains(group.key);
+        }
+    }
+
+    private void buildLibraryRows() {
+        libraryRows.clear();
+        int ordinal = 0;
+        for (TrackGroup group : trackGroups) {
+            libraryRows.add(LibraryRow.group(group));
+            if (!group.collapsed) {
+                for (LocalSource.Track track : group.tracks) {
+                    libraryRows.add(LibraryRow.track(group, track, ordinal++));
+                }
+            }
+        }
+    }
+
+    private void toggleGroup(TrackGroup group) {
+        if (group == null) {
+            return;
+        }
+        group.collapsed = !group.collapsed;
+        if (group.collapsed) {
+            collapsedGroups.add(group.key);
+        } else {
+            collapsedGroups.remove(group.key);
+        }
+        refreshLocalList();
     }
 
     private static boolean containsIgnoreCase(String value, String queryLower) {
@@ -1521,6 +1702,17 @@ public class MainActivity extends Activity {
             listCountView.setText(status.length() > 0 ? status : "暂无本地歌曲");
         } else if (!searchQuery.trim().isEmpty() && shown != total) {
             listCountView.setText("筛选 " + shown + " / 共 " + total + " 首");
+        } else if (!trackGroups.isEmpty()) {
+            String unit;
+            if (libraryMode == LIBRARY_MODE_ALBUM) {
+                unit = "专辑";
+            } else if (libraryMode == LIBRARY_MODE_ARTIST) {
+                unit = "歌手";
+            } else {
+                unit = "目录";
+            }
+            listCountView.setText("共 " + total + " 首 · "
+                    + trackGroups.size() + " 个" + unit);
         } else {
             listCountView.setText("共 " + total + " 首");
         }
@@ -1565,7 +1757,7 @@ public class MainActivity extends Activity {
         adapter.setPlaybackState(mediaId, playing);
     }
 
-    private void onTrackClicked(LocalSource.Track track) {
+    private void onTrackClicked(LocalSource.Track track, TrackGroup group) {
         if (track == null) {
             return;
         }
@@ -1576,20 +1768,21 @@ public class MainActivity extends Activity {
         if (service == null) {
             return;
         }
-        int index = -1;
-        for (int i = 0; i < localTracks.size(); i++) {
-            if (localTracks.get(i).path.equals(track.path)) {
-                index = i;
-                break;
+        List<String> queuePaths = new ArrayList<>();
+        if (group != null && !group.tracks.isEmpty()) {
+            for (LocalSource.Track item : group.tracks) {
+                if (item != null && item.path != null) {
+                    queuePaths.add(item.path);
+                }
             }
+        } else if (track.path != null) {
+            queuePaths.add(track.path);
         }
-        if (index < 0) {
+        if (queuePaths.isEmpty()) {
             return;
         }
-        if (activeSource != SourceType.LOCAL) {
-            service.setActiveSource(SourceType.LOCAL, false);
-        }
-        service.playLocalTrack(index);
+        service.setActiveSource(SourceType.LOCAL, false);
+        service.playLocalQueue(queuePaths, track.path);
     }
 
     private boolean hasStoragePermission() {
@@ -1650,21 +1843,50 @@ public class MainActivity extends Activity {
         return String.format(Locale.US, "%02d:%02d", minutes, seconds);
     }
 
-    private final TrackRowView.OnTrackClickListener trackClickListener =
-            new TrackRowView.OnTrackClickListener() {
-                @Override
-                public void onTrackClick(LocalSource.Track track) {
-                    onTrackClicked(track);
-                }
-            };
+    private static final class TrackGroup {
+        final String key;
+        final String title;
+        final List<LocalSource.Track> tracks = new ArrayList<>();
+        boolean collapsed;
+
+        TrackGroup(String key, String title) {
+            this.key = key;
+            this.title = title;
+        }
+    }
+
+    private static final class LibraryRow {
+        static final int TYPE_GROUP = 0;
+        static final int TYPE_TRACK = 1;
+
+        final int type;
+        final TrackGroup group;
+        final LocalSource.Track track;
+        final int ordinal;
+
+        private LibraryRow(int type, TrackGroup group, LocalSource.Track track, int ordinal) {
+            this.type = type;
+            this.group = group;
+            this.track = track;
+            this.ordinal = ordinal;
+        }
+
+        static LibraryRow group(TrackGroup group) {
+            return new LibraryRow(TYPE_GROUP, group, null, 0);
+        }
+
+        static LibraryRow track(TrackGroup group, LocalSource.Track track, int ordinal) {
+            return new LibraryRow(TYPE_TRACK, group, track, ordinal);
+        }
+    }
 
     private final class TrackAdapter extends BaseAdapter {
-        private List<LocalSource.Track> items = new ArrayList<>();
+        private List<LibraryRow> rows = new ArrayList<>();
         private String activeMediaId = "";
         private boolean playing;
 
-        void setTracks(List<LocalSource.Track> tracks) {
-            items = tracks != null ? new ArrayList<>(tracks) : new ArrayList<LocalSource.Track>();
+        void setRows(List<LibraryRow> value) {
+            rows = value != null ? new ArrayList<>(value) : new ArrayList<LibraryRow>();
             notifyDataSetChanged();
         }
 
@@ -1680,12 +1902,12 @@ public class MainActivity extends Activity {
 
         @Override
         public int getCount() {
-            return items.size();
+            return rows.size();
         }
 
         @Override
         public Object getItem(int position) {
-            return items.get(position);
+            return rows.get(position);
         }
 
         @Override
@@ -1694,7 +1916,37 @@ public class MainActivity extends Activity {
         }
 
         @Override
+        public int getViewTypeCount() {
+            return 2;
+        }
+
+        @Override
+        public int getItemViewType(int position) {
+            return rows.get(position).type;
+        }
+
+        @Override
         public View getView(int position, View convertView, ViewGroup parent) {
+            final LibraryRow item = rows.get(position);
+            if (item.type == LibraryRow.TYPE_GROUP) {
+                GroupHeaderView header;
+                if (convertView instanceof GroupHeaderView) {
+                    header = (GroupHeaderView) convertView;
+                } else {
+                    header = new GroupHeaderView(MainActivity.this);
+                    header.setLayoutParams(GroupHeaderView.createListParams(MainActivity.this));
+                }
+                final TrackGroup group = item.group;
+                header.bind(group.title, group.tracks.size(), !group.collapsed,
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                toggleGroup(group);
+                            }
+                        });
+                return header;
+            }
+
             TrackRowView row;
             if (convertView instanceof TrackRowView) {
                 row = (TrackRowView) convertView;
@@ -1702,10 +1954,17 @@ public class MainActivity extends Activity {
                 row = new TrackRowView(MainActivity.this);
                 row.setLayoutParams(TrackRowView.createListParams(MainActivity.this));
             }
-            LocalSource.Track track = items.get(position);
+            final LocalSource.Track track = item.track;
+            final TrackGroup group = item.group;
             boolean current = activeMediaId.length() > 0
                     && track.mediaId != null && activeMediaId.equals(track.mediaId);
-            row.bind(track, position, current, current && playing, trackClickListener);
+            row.bind(track, item.ordinal, current, current && playing,
+                    new TrackRowView.OnTrackClickListener() {
+                        @Override
+                        public void onTrackClick(LocalSource.Track clicked) {
+                            onTrackClicked(clicked, group);
+                        }
+                    });
             return row;
         }
     }

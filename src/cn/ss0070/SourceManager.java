@@ -144,6 +144,21 @@ public final class SourceManager implements MediaSource.Listener {
         return true;
     }
 
+    boolean playLocalQueue(List<String> paths, String startPath) {
+        if (activeType != SourceType.LOCAL) {
+            return false;
+        }
+        if (!requestAudioFocus()) {
+            Log.w(TAG, "Audio focus denied for local playback");
+            return false;
+        }
+        boolean started = local.playQueue(paths, startPath);
+        if (!started) {
+            abandonAudioFocus();
+        }
+        return started;
+    }
+
     void play() {
         if (active == null) {
             return;
