@@ -40,12 +40,10 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.Set;
 
 public class MainActivity extends Activity {
     private static final int REQUEST_STORAGE = 100;
@@ -54,6 +52,9 @@ public class MainActivity extends Activity {
     private static final String PREF_ORIENTATION = "orientation_mode";
     private static final String PREF_PLAYLIST_COLLAPSED = "playlist_collapsed";
     private static final String PREF_LIBRARY_MODE = "library_mode";
+    private static final String PREF_LIBRARY_SELECTED = "library_selected";
+    private static final String PREF_LIBRARY_SIDEBAR_COLLAPSED = "library_sidebar_collapsed";
+    private static final String LIBRARY_ALL_KEY = "all";
     private static final int ORIENT_AUTO = 0;
     private static final int ORIENT_LANDSCAPE = 1;
     private static final int ORIENT_PORTRAIT = 2;
@@ -70,8 +71,10 @@ public class MainActivity extends Activity {
     private boolean landscape;
     private boolean portraitLyricsVisible;
     private boolean playlistCollapsed;
+    private boolean librarySidebarCollapsed;
     private int orientationMode = ORIENT_AUTO;
     private int libraryMode = LIBRARY_MODE_FOLDER;
+    private String selectedGroupKey = LIBRARY_ALL_KEY;
     private int lastConfigOrientation = Configuration.ORIENTATION_PORTRAIT;
     private int lastAutoOrientation = Configuration.ORIENTATION_PORTRAIT;
     private int pendingAutoOrientation = Configuration.ORIENTATION_UNDEFINED;
@@ -86,9 +89,12 @@ public class MainActivity extends Activity {
     private final List<LocalSource.Track> visibleTracks = new ArrayList<>();
     private final List<TrackGroup> trackGroups = new ArrayList<>();
     private final List<LibraryRow> libraryRows = new ArrayList<>();
-    private final Set<String> collapsedGroups = new HashSet<>();
     private final FrameLayout[] libraryModeTabs = new FrameLayout[3];
     private final TextView[] libraryModeLabels = new TextView[3];
+    private final IconView[] libraryModeIcons = new IconView[3];
+    private final FrameLayout[] libraryRailItems = new FrameLayout[3];
+    private final TextView[] libraryRailLabels = new TextView[3];
+    private final IconView[] libraryRailIcons = new IconView[3];
     private String libraryStatus = "";
     private String searchQuery = "";
     private String lastAppliedLyrics = null;
@@ -129,6 +135,17 @@ public class MainActivity extends Activity {
     private ListView listView;
     private TextView emptyView;
     private TrackAdapter adapter;
+    private FrameLayout librarySidebarHost;
+    private FrameLayout librarySidebarPanel;
+    private LinearLayout librarySidebarExpanded;
+    private LinearLayout librarySidebarRail;
+    private FrameLayout libraryEdgeHandle;
+    private LibraryGroupRowView libraryAllRow;
+    private ListView libraryGroupList;
+    private SidebarAdapter sidebarAdapter;
+    private TextView libraryPaneTitle;
+    private TextView libraryPaneSubtitle;
+    private LinearLayout libraryPlayAllButton;
 
     private final ServiceConnection connection = new ServiceConnection() {
         @Override
@@ -222,6 +239,10 @@ public class MainActivity extends Activity {
         if (libraryMode < LIBRARY_MODE_FOLDER || libraryMode > LIBRARY_MODE_ARTIST) {
             libraryMode = LIBRARY_MODE_FOLDER;
         }
+        librarySidebarCollapsed = uiPrefs.getBoolean(PREF_LIBRARY_SIDEBAR_COLLAPSED, false);
+        String savedSelected = uiPrefs.getString(PREF_LIBRARY_SELECTED, LIBRARY_ALL_KEY);
+        selectedGroupKey = savedSelected != null && savedSelected.length() > 0
+                ? savedSelected : LIBRARY_ALL_KEY;
         Configuration config = getResources().getConfiguration();
         lastConfigOrientation = config.orientation;
         lastAutoOrientation = config.orientation;
@@ -1114,10 +1135,16 @@ public class MainActivity extends Activity {
             @Override
             public void afterTextChanged(Editable s) {
                 String nextQuery = s != null ? s.toString() : "";
-                if (!nextQuery.trim().equals(searchQuery.trim()) && !collapsedGroups.isEmpty()) {
-                    collapsedGroups.clear();
-                }
+                boolean queryChanged = !nextQuery.trim().equals(searchQuery.trim());
                 searchQuery = nextQuery;
+                if (queryChanged && !searchQuery.trim().isEmpty()
+                        && !LIBRARY_ALL_KEY.equals(selectedGroupKey)) {
+                    selectedGroupKey = LIBRARY_ALL_KEY;
+                    getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                            .edit()
+                            .putString(PREF_LIBRARY_SELECTED, selectedGroupKey)
+                            .apply();
+                }
                 refreshLocalList();
             }
         });
@@ -1173,14 +1200,340 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
+        body.setOrientation(LinearLayout.HORIZONTAL);
         playlistBody = body;
 
-        LinearLayout modeBar = buildLibraryModeBar();
-        LinearLayout.LayoutParams modeLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 30f));
-        modeLp.topMargin = Ui.dp(this, 6f);
-        body.addView(modeBar, modeLp);
+        FrameLayout sidebar = buildLibrarySidebar();
+        int sidebarGap = Ui.dp(this, 10f);
+        body.addView(sidebar, new LinearLayout.LayoutParams(
+                getLibrarySidebarPanelWidth() + sidebarGap,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+
+        LinearLayout tracksPane = buildLibraryTracksPane();
+        LinearLayout.LayoutParams tracksLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        body.addView(tracksPane, tracksLp);
+
+        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        bodyLp.topMargin = Ui.dp(this, 6f);
+        card.addView(body, bodyLp);
+        return card;
+    }
+
+    private FrameLayout buildLibrarySidebar() {
+        FrameLayout host = new FrameLayout(this);
+        host.setClipChildren(false);
+        host.setClipToPadding(false);
+        librarySidebarHost = host;
+
+        FrameLayout panel = new FrameLayout(this);
+        GradientDrawable panelBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFF121D32, 0xFF0F1729});
+        panelBg.setShape(GradientDrawable.RECTANGLE);
+        panelBg.setCornerRadius(Ui.dp(this, 16f));
+        panelBg.setStroke(Math.max(1, Ui.dp(this, 1f)), 0x387C9CC7);
+        panel.setBackground(panelBg);
+        host.addView(panel, new FrameLayout.LayoutParams(
+                getLibrarySidebarPanelWidth(), ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.START));
+        librarySidebarPanel = panel;
+
+        librarySidebarExpanded = buildSidebarExpanded();
+        panel.addView(librarySidebarExpanded, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        librarySidebarRail = buildSidebarRail();
+        panel.addView(librarySidebarRail, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        libraryEdgeHandle = buildSidebarEdgeHandle();
+        FrameLayout.LayoutParams handleLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 22f), Ui.dp(this, 91f), Gravity.TOP | Gravity.END);
+        handleLp.topMargin = Ui.dp(this, landscape ? 72f : 109f);
+        host.addView(libraryEdgeHandle, handleLp);
+
+        updateLibrarySidebarCollapseUi();
+        updateLibraryModeTabs();
+        return host;
+    }
+
+    private LinearLayout buildSidebarExpanded() {
+        LinearLayout expanded = new LinearLayout(this);
+        expanded.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout tabsBox = new LinearLayout(this);
+        tabsBox.setOrientation(LinearLayout.HORIZONTAL);
+        int tabPad = Ui.dp(this, 3f);
+        tabsBox.setPadding(tabPad, tabPad, tabPad, tabPad);
+        tabsBox.setBackground(Ui.roundedStroke(
+                0xFF0A1323, Ui.dp(this, 13f), 0x2B7C9CC7, Ui.dp(this, 1f)));
+
+        int[] order = new int[]{LIBRARY_MODE_FOLDER, LIBRARY_MODE_ARTIST, LIBRARY_MODE_ALBUM};
+        for (int idx = 0; idx < order.length; idx++) {
+            final int mode = order[idx];
+            FrameLayout tab = new FrameLayout(this);
+            tab.setClickable(true);
+            tab.setFocusable(true);
+            tab.setContentDescription(libraryModeLabel(mode));
+
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.HORIZONTAL);
+            content.setGravity(Gravity.CENTER);
+            IconView icon = new IconView(this);
+            icon.setIcon(libraryModeIcon(mode));
+            int iconSize = Ui.dp(this, 13f);
+            content.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
+            TextView label = Ui.text(this, libraryModeLabel(mode), 9.5f,
+                    Ui.TEXT_SECONDARY, Ui.medium());
+            Ui.singleLine(label);
+            LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            labelLp.leftMargin = Ui.dp(this, 3f);
+            content.addView(label, labelLp);
+            tab.addView(content, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+            tab.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    setLibraryMode(mode);
+                }
+            });
+            LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+            if (idx > 0) {
+                tabLp.leftMargin = Ui.dp(this, 3f);
+            }
+            tabsBox.addView(tab, tabLp);
+            libraryModeTabs[mode] = tab;
+            libraryModeLabels[mode] = label;
+            libraryModeIcons[mode] = icon;
+        }
+        expanded.addView(tabsBox, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 42f)));
+
+        libraryAllRow = new LibraryGroupRowView(this);
+        LinearLayout.LayoutParams allLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 59f));
+        allLp.topMargin = Ui.dp(this, 9f);
+        expanded.addView(libraryAllRow, allLp);
+
+        View divider = new View(this);
+        divider.setBackgroundColor(0x247C9CC7);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1f));
+        divLp.leftMargin = Ui.dp(this, 7f);
+        divLp.rightMargin = Ui.dp(this, 7f);
+        divLp.topMargin = Ui.dp(this, 5f);
+        divLp.bottomMargin = Ui.dp(this, 5f);
+        expanded.addView(divider, divLp);
+
+        FrameLayout groupWrap = new FrameLayout(this);
+        LinearLayout.LayoutParams wrapLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        expanded.addView(groupWrap, wrapLp);
+
+        libraryGroupList = new ListView(this);
+        libraryGroupList.setBackground(null);
+        libraryGroupList.setDivider(new ColorDrawable(Color.TRANSPARENT));
+        libraryGroupList.setDividerHeight(Ui.dp(this, 3f));
+        libraryGroupList.setSelector(new ColorDrawable(Color.TRANSPARENT));
+        libraryGroupList.setVerticalScrollBarEnabled(false);
+        libraryGroupList.setOverScrollMode(View.OVER_SCROLL_NEVER);
+        libraryGroupList.setClipToPadding(false);
+        libraryGroupList.setPadding(0, 0, 0, Ui.dp(this, 10f));
+        libraryGroupList.setCacheColorHint(Color.TRANSPARENT);
+        sidebarAdapter = new SidebarAdapter();
+        libraryGroupList.setAdapter(sidebarAdapter);
+        groupWrap.addView(libraryGroupList, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        View fade = new View(this);
+        GradientDrawable fadeBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x000F1729, 0xF50F1729});
+        fade.setBackground(fadeBg);
+        groupWrap.addView(fade, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 22f), Gravity.BOTTOM));
+        return expanded;
+    }
+
+    private LinearLayout buildSidebarRail() {
+        LinearLayout rail = new LinearLayout(this);
+        rail.setOrientation(LinearLayout.VERTICAL);
+        rail.setGravity(Gravity.CENTER_HORIZONTAL);
+
+        FrameLayout expand = new FrameLayout(this);
+        expand.setClickable(true);
+        expand.setFocusable(true);
+        expand.setContentDescription("展开分类栏");
+        expand.setBackground(Ui.rippleRound(this, 0x2437D6C4, 0x6137D6C4, 12f, 1f));
+        IconView expandIcon = new IconView(this);
+        expandIcon.setIcon(IconView.CHEVRON_RIGHT);
+        expandIcon.setColor(0xFF58E8D7);
+        int expandIconSize = Ui.dp(this, 16f);
+        expand.addView(expandIcon, new FrameLayout.LayoutParams(
+                expandIconSize, expandIconSize, Gravity.CENTER));
+        expand.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleLibrarySidebar();
+            }
+        });
+        rail.addView(expand, new LinearLayout.LayoutParams(
+                Ui.dp(this, 40f), Ui.dp(this, 40f)));
+
+        View divider = new View(this);
+        divider.setBackgroundColor(0x2E7C9CC7);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                Ui.dp(this, 32f), Ui.dp(this, 1f));
+        divLp.topMargin = Ui.dp(this, 8f);
+        divLp.bottomMargin = Ui.dp(this, 8f);
+        rail.addView(divider, divLp);
+
+        int[] order = new int[]{LIBRARY_MODE_FOLDER, LIBRARY_MODE_ARTIST, LIBRARY_MODE_ALBUM};
+        for (int idx = 0; idx < order.length; idx++) {
+            final int mode = order[idx];
+            FrameLayout item = new FrameLayout(this);
+            item.setClickable(true);
+            item.setFocusable(true);
+            item.setContentDescription("切换到" + libraryModeLabel(mode));
+
+            LinearLayout content = new LinearLayout(this);
+            content.setOrientation(LinearLayout.VERTICAL);
+            content.setGravity(Gravity.CENTER);
+            IconView icon = new IconView(this);
+            icon.setIcon(libraryModeIcon(mode));
+            int iconSize = Ui.dp(this, 17f);
+            content.addView(icon, new LinearLayout.LayoutParams(iconSize, iconSize));
+            TextView label = Ui.text(this, libraryModeLabel(mode), 8.5f,
+                    0xFF8FA2C4, Ui.medium());
+            Ui.singleLine(label);
+            LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            labelLp.topMargin = Ui.dp(this, 3f);
+            content.addView(label, labelLp);
+            item.addView(content, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    setLibraryMode(mode);
+                }
+            });
+            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(
+                    Ui.dp(this, 43f), Ui.dp(this, 61f));
+            if (idx > 0) {
+                itemLp.topMargin = Ui.dp(this, 7f);
+            }
+            rail.addView(item, itemLp);
+            libraryRailItems[mode] = item;
+            libraryRailLabels[mode] = label;
+            libraryRailIcons[mode] = icon;
+        }
+        return rail;
+    }
+
+    private FrameLayout buildSidebarEdgeHandle() {
+        FrameLayout handle = new FrameLayout(this);
+        handle.setClickable(true);
+        handle.setFocusable(true);
+        handle.setContentDescription("收起分类栏");
+        float radius = Ui.dp(this, 13f);
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xFF2A3D61, 0xFF1C2C49});
+        bg.setShape(GradientDrawable.RECTANGLE);
+        bg.setCornerRadii(new float[]{0f, 0f, radius, radius, radius, radius, 0f, 0f});
+        bg.setStroke(Math.max(1, Ui.dp(this, 1f)), 0x667C9CC7);
+        handle.setBackground(Ui.ripple(this, bg, Ui.dp(this, 10f), false));
+
+        View accentLine = new View(this);
+        accentLine.setBackground(Ui.rounded(0x7337D6C4, Ui.dp(this, 1f)));
+        FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(
+                Ui.dp(this, 2f), Ui.dp(this, 42f), Gravity.START | Gravity.CENTER_VERTICAL);
+        lineLp.leftMargin = Ui.dp(this, 4f);
+        handle.addView(accentLine, lineLp);
+
+        IconView chevron = new IconView(this);
+        chevron.setIcon(IconView.CHEVRON_LEFT);
+        chevron.setColor(0xFFC6D6EE);
+        int chevronSize = Ui.dp(this, 14f);
+        handle.addView(chevron, new FrameLayout.LayoutParams(
+                chevronSize, chevronSize, Gravity.CENTER));
+        handle.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleLibrarySidebar();
+            }
+        });
+        return handle;
+    }
+
+    private LinearLayout buildLibraryTracksPane() {
+        LinearLayout pane = new LinearLayout(this);
+        pane.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(Ui.dp(this, 4f), 0, Ui.dp(this, 4f), Ui.dp(this, 5f));
+
+        LinearLayout titleWrap = new LinearLayout(this);
+        titleWrap.setOrientation(LinearLayout.VERTICAL);
+        libraryPaneTitle = Ui.text(this, "全部歌曲", 12.5f,
+                Ui.TEXT_PRIMARY, Ui.medium());
+        Ui.singleLine(libraryPaneTitle);
+        titleWrap.addView(libraryPaneTitle, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        libraryPaneSubtitle = Ui.text(this, "全部 · 0 首", 9f,
+                Ui.TEXT_TERTIARY, Ui.regular());
+        Ui.singleLine(libraryPaneSubtitle);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = Ui.dp(this, 3f);
+        titleWrap.addView(libraryPaneSubtitle, subLp);
+        head.addView(titleWrap, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        libraryPlayAllButton = new LinearLayout(this);
+        libraryPlayAllButton.setOrientation(LinearLayout.HORIZONTAL);
+        libraryPlayAllButton.setGravity(Gravity.CENTER);
+        libraryPlayAllButton.setClickable(true);
+        libraryPlayAllButton.setFocusable(true);
+        libraryPlayAllButton.setContentDescription("播放当前列表全部歌曲");
+        libraryPlayAllButton.setBackground(Ui.rippleRound(
+                this, 0x1F37D6C4, 0x5C37D6C4, 17f, 1f));
+        libraryPlayAllButton.setPadding(Ui.dp(this, 11f), 0, Ui.dp(this, 11f), 0);
+        IconView playIcon = new IconView(this);
+        playIcon.setIcon(IconView.PLAY);
+        playIcon.setColor(0xFF58E8D7);
+        int playIconSize = Ui.dp(this, 11f);
+        libraryPlayAllButton.addView(playIcon, new LinearLayout.LayoutParams(
+                playIconSize, playIconSize));
+        TextView playLabel = Ui.text(this, "播放全部", 9.5f,
+                0xFF58E8D7, Ui.medium());
+        Ui.singleLine(playLabel);
+        LinearLayout.LayoutParams playLabelLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        playLabelLp.leftMargin = Ui.dp(this, 4f);
+        libraryPlayAllButton.addView(playLabel, playLabelLp);
+        libraryPlayAllButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                onPlayAllClicked();
+            }
+        });
+        LinearLayout.LayoutParams playAllLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34f));
+        playAllLp.leftMargin = Ui.dp(this, 8f);
+        head.addView(libraryPlayAllButton, playAllLp);
+
+        pane.addView(head, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 52f)));
 
         FrameLayout listWrap = new FrameLayout(this);
         listView = new ListView(this);
@@ -1209,52 +1562,70 @@ public class MainActivity extends Activity {
                 Gravity.CENTER));
         listView.setEmptyView(emptyView);
 
+        View fade = new View(this);
+        GradientDrawable fadeBg = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0x00161F35, 0xEE161F35});
+        fade.setBackground(fadeBg);
+        listWrap.addView(fade, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 22f), Gravity.BOTTOM));
+
         LinearLayout.LayoutParams listLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        listLp.topMargin = Ui.dp(this, 4f);
-        body.addView(listWrap, listLp);
-
-        LinearLayout.LayoutParams bodyLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        bodyLp.topMargin = Ui.dp(this, 6f);
-        card.addView(body, bodyLp);
-        return card;
+        listLp.topMargin = Ui.dp(this, 2f);
+        pane.addView(listWrap, listLp);
+        return pane;
     }
 
-    private LinearLayout buildLibraryModeBar() {
-        LinearLayout bar = new LinearLayout(this);
-        bar.setOrientation(LinearLayout.HORIZONTAL);
-        int pad = Ui.dp(this, 3f);
-        bar.setPadding(pad, pad, pad, pad);
-        bar.setBackground(Ui.roundedStroke(
-                0xFF0E1628, Ui.dp(this, 14f), 0x337C9CC7, Ui.dp(this, 1f)));
+    private int getLibrarySidebarPanelWidth() {
+        float dp = librarySidebarCollapsed ? 56f : (landscape ? 154f : 202f);
+        return Ui.dp(this, dp);
+    }
 
-        String[] labels = new String[]{"目录", "专辑", "歌手"};
-        for (int i = 0; i < labels.length; i++) {
-            final int mode = i;
-            FrameLayout tab = new FrameLayout(this);
-            tab.setClickable(true);
-            tab.setFocusable(true);
-            tab.setContentDescription(labels[i]);
-            TextView label = Ui.text(this, labels[i], 11f, Ui.TEXT_SECONDARY, Ui.medium());
-            label.setGravity(Gravity.CENTER);
-            tab.addView(label, new FrameLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER));
-            tab.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    setLibraryMode(mode);
-                }
-            });
-            LinearLayout.LayoutParams tabLp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-            bar.addView(tab, tabLp);
-            libraryModeTabs[i] = tab;
-            libraryModeLabels[i] = label;
+    private void updateLibrarySidebarCollapseUi() {
+        if (librarySidebarPanel == null) {
+            return;
         }
-        updateLibraryModeTabs();
-        return bar;
+        int panelWidth = getLibrarySidebarPanelWidth();
+        int gap = Ui.dp(this, 10f);
+        if (librarySidebarHost != null) {
+            ViewGroup.LayoutParams hostLp = librarySidebarHost.getLayoutParams();
+            if (hostLp != null) {
+                hostLp.width = panelWidth + gap;
+                librarySidebarHost.setLayoutParams(hostLp);
+            }
+        }
+        ViewGroup.LayoutParams panelLp = librarySidebarPanel.getLayoutParams();
+        if (panelLp != null) {
+            panelLp.width = panelWidth;
+            librarySidebarPanel.setLayoutParams(panelLp);
+        }
+        librarySidebarPanel.setPadding(
+                Ui.dp(this, librarySidebarCollapsed ? 5f : 8f),
+                Ui.dp(this, 9f),
+                Ui.dp(this, librarySidebarCollapsed ? 5f : 8f),
+                Ui.dp(this, 8f));
+        if (librarySidebarExpanded != null) {
+            librarySidebarExpanded.setVisibility(
+                    librarySidebarCollapsed ? View.GONE : View.VISIBLE);
+        }
+        if (librarySidebarRail != null) {
+            librarySidebarRail.setVisibility(
+                    librarySidebarCollapsed ? View.VISIBLE : View.GONE);
+        }
+        if (libraryEdgeHandle != null) {
+            libraryEdgeHandle.setVisibility(
+                    librarySidebarCollapsed ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    private void toggleLibrarySidebar() {
+        librarySidebarCollapsed = !librarySidebarCollapsed;
+        getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_LIBRARY_SIDEBAR_COLLAPSED, librarySidebarCollapsed)
+                .apply();
+        updateLibrarySidebarCollapseUi();
     }
 
     private void setLibraryMode(int mode) {
@@ -1262,28 +1633,85 @@ public class MainActivity extends Activity {
             return;
         }
         libraryMode = mode;
-        collapsedGroups.clear();
+        selectedGroupKey = LIBRARY_ALL_KEY;
         getSharedPreferences(UI_PREFS, MODE_PRIVATE)
                 .edit()
                 .putInt(PREF_LIBRARY_MODE, libraryMode)
+                .putString(PREF_LIBRARY_SELECTED, selectedGroupKey)
                 .apply();
+        if (libraryGroupList != null) {
+            libraryGroupList.setSelection(0);
+        }
         refreshLocalList();
     }
 
     private void updateLibraryModeTabs() {
         for (int i = 0; i < libraryModeTabs.length; i++) {
-            FrameLayout tab = libraryModeTabs[i];
-            TextView label = libraryModeLabels[i];
-            if (tab == null || label == null) {
-                continue;
-            }
             boolean selected = i == libraryMode;
-            tab.setSelected(selected);
-            tab.setBackground(selected
-                    ? Ui.rippleRound(this, 0x3337D6C4, 0x6637D6C4, 10f, 1f)
-                    : Ui.rippleRound(this, 0x00000000, 0, 10f, 0f));
-            label.setTextColor(selected ? Ui.ACCENT : Ui.TEXT_SECONDARY);
+            int accentBright = 0xFF58E8D7;
+
+            FrameLayout tab = libraryModeTabs[i];
+            if (tab != null) {
+                tab.setSelected(selected);
+                Drawable background;
+                if (selected) {
+                    GradientDrawable active = new GradientDrawable(
+                            GradientDrawable.Orientation.TOP_BOTTOM,
+                            new int[]{0x3837D6C4, 0x1A37D6C4});
+                    active.setShape(GradientDrawable.RECTANGLE);
+                    active.setCornerRadius(Ui.dp(this, 10f));
+                    active.setStroke(Math.max(1, Ui.dp(this, 1f)), 0x7537D6C4);
+                    background = Ui.ripple(this, active, Ui.dp(this, 10f), false);
+                } else {
+                    background = Ui.rippleRound(this, 0x00000000, 0, 10f, 0f);
+                }
+                tab.setBackground(background);
+            }
+            TextView label = libraryModeLabels[i];
+            if (label != null) {
+                label.setTextColor(selected ? accentBright : Ui.TEXT_SECONDARY);
+            }
+            IconView icon = libraryModeIcons[i];
+            if (icon != null) {
+                icon.setColor(selected ? accentBright : Ui.TEXT_SECONDARY);
+            }
+
+            FrameLayout railItem = libraryRailItems[i];
+            if (railItem != null) {
+                railItem.setSelected(selected);
+                railItem.setBackground(selected
+                        ? Ui.rippleRound(this, 0x2437D6C4, 0x4D37D6C4, 12f, 1f)
+                        : Ui.rippleRound(this, 0x00000000, 0, 12f, 0f));
+            }
+            TextView railLabel = libraryRailLabels[i];
+            if (railLabel != null) {
+                railLabel.setTextColor(selected ? accentBright : 0xFF8FA2C4);
+            }
+            IconView railIcon = libraryRailIcons[i];
+            if (railIcon != null) {
+                railIcon.setColor(selected ? accentBright : 0xFF8FA2C4);
+            }
         }
+    }
+
+    private static String libraryModeLabel(int mode) {
+        if (mode == LIBRARY_MODE_ARTIST) {
+            return "歌手";
+        }
+        if (mode == LIBRARY_MODE_ALBUM) {
+            return "专辑";
+        }
+        return "目录";
+    }
+
+    private static int libraryModeIcon(int mode) {
+        if (mode == LIBRARY_MODE_ARTIST) {
+            return IconView.ARTIST;
+        }
+        if (mode == LIBRARY_MODE_ALBUM) {
+            return IconView.ALBUM;
+        }
+        return IconView.FOLDER;
     }
 
     private LinearLayout buildPlaylistToggle() {
@@ -1582,11 +2010,13 @@ public class MainActivity extends Activity {
     private void refreshLocalList() {
         filterTracks();
         buildGroups();
+        ensureSelectedGroup();
         buildLibraryRows();
         if (adapter != null) {
             adapter.setRows(libraryRows);
         }
-        updateLibraryModeTabs();
+        updateLibrarySidebar();
+        updateLibraryPaneHeader();
         updateListInfo();
         updateEmptyView();
     }
@@ -1604,6 +2034,48 @@ public class MainActivity extends Activity {
                 visibleTracks.add(track);
             }
         }
+        sortVisibleTracks();
+    }
+
+    private void sortVisibleTracks() {
+        Collections.sort(visibleTracks, new Comparator<LocalSource.Track>() {
+            @Override
+            public int compare(LocalSource.Track a, LocalSource.Track b) {
+                int result;
+                if (libraryMode == LIBRARY_MODE_ALBUM) {
+                    result = compareGroupText(clean(a.album), clean(b.album));
+                    if (result != 0) {
+                        return result;
+                    }
+                } else if (libraryMode == LIBRARY_MODE_ARTIST) {
+                    result = compareGroupText(clean(a.artist), clean(b.artist));
+                    if (result != 0) {
+                        return result;
+                    }
+                    result = compareGroupText(clean(a.album), clean(b.album));
+                    if (result != 0) {
+                        return result;
+                    }
+                } else {
+                    result = compareGroupText(a.folderLabel(), b.folderLabel());
+                    if (result != 0) {
+                        return result;
+                    }
+                }
+                return LocalSource.Track.compareOrder(a, b);
+            }
+        });
+    }
+
+    private static int compareGroupText(String a, String b) {
+        boolean emptyA = a == null || a.length() == 0;
+        boolean emptyB = b == null || b.length() == 0;
+        if (emptyA != emptyB) {
+            return emptyA ? 1 : -1;
+        }
+        String safeA = a != null ? a : "";
+        String safeB = b != null ? b : "";
+        return safeA.compareToIgnoreCase(safeB);
     }
 
     private void buildGroups() {
@@ -1648,35 +2120,125 @@ public class MainActivity extends Activity {
                 return a.key.compareTo(b.key);
             }
         });
-        for (TrackGroup group : trackGroups) {
-            group.collapsed = collapsedGroups.contains(group.key);
+    }
+
+    private TrackGroup findTrackGroup(String key) {
+        if (key == null) {
+            return null;
         }
+        for (TrackGroup group : trackGroups) {
+            if (group != null && key.equals(group.key)) {
+                return group;
+            }
+        }
+        return null;
+    }
+
+    private int findTrackGroupIndex(String key) {
+        if (key == null) {
+            return -1;
+        }
+        for (int i = 0; i < trackGroups.size(); i++) {
+            TrackGroup group = trackGroups.get(i);
+            if (group != null && key.equals(group.key)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private void ensureSelectedGroup() {
+        if (selectedGroupKey == null || selectedGroupKey.length() == 0) {
+            selectedGroupKey = LIBRARY_ALL_KEY;
+            return;
+        }
+        if (LIBRARY_ALL_KEY.equals(selectedGroupKey)) {
+            return;
+        }
+        if (findTrackGroup(selectedGroupKey) != null) {
+            return;
+        }
+        if (localTracks.isEmpty()) {
+            String status = clean(libraryStatus);
+            boolean scanSettledEmpty = status.contains("未找到") || status.contains("权限");
+            if (!scanSettledEmpty) {
+                return;
+            }
+        }
+        selectedGroupKey = LIBRARY_ALL_KEY;
     }
 
     private void buildLibraryRows() {
         libraryRows.clear();
+        TrackGroup group = LIBRARY_ALL_KEY.equals(selectedGroupKey)
+                ? null : findTrackGroup(selectedGroupKey);
+        List<LocalSource.Track> tracks = group != null ? group.tracks : visibleTracks;
         int ordinal = 0;
-        for (TrackGroup group : trackGroups) {
-            libraryRows.add(LibraryRow.group(group));
-            if (!group.collapsed) {
-                for (LocalSource.Track track : group.tracks) {
-                    libraryRows.add(LibraryRow.track(group, track, ordinal++));
-                }
-            }
+        for (LocalSource.Track track : tracks) {
+            libraryRows.add(new LibraryRow(group, track, ordinal++));
         }
     }
 
-    private void toggleGroup(TrackGroup group) {
-        if (group == null) {
+    private void selectLibraryGroup(String key) {
+        String nextKey = key != null ? key : LIBRARY_ALL_KEY;
+        if (nextKey.equals(selectedGroupKey)) {
             return;
         }
-        group.collapsed = !group.collapsed;
-        if (group.collapsed) {
-            collapsedGroups.add(group.key);
-        } else {
-            collapsedGroups.remove(group.key);
-        }
+        selectedGroupKey = nextKey;
+        getSharedPreferences(UI_PREFS, MODE_PRIVATE)
+                .edit()
+                .putString(PREF_LIBRARY_SELECTED, selectedGroupKey)
+                .apply();
         refreshLocalList();
+    }
+
+    private void updateLibrarySidebar() {
+        if (libraryAllRow != null) {
+            libraryAllRow.bind("全部歌曲", visibleTracks.size(),
+                    LIBRARY_ALL_KEY.equals(selectedGroupKey),
+                    LibraryGroupRowView.KIND_ALL, 0,
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            selectLibraryGroup(LIBRARY_ALL_KEY);
+                        }
+                    });
+        }
+        if (sidebarAdapter != null) {
+            sidebarAdapter.setGroups(trackGroups);
+        }
+        if (libraryGroupList != null && !LIBRARY_ALL_KEY.equals(selectedGroupKey)) {
+            int index = findTrackGroupIndex(selectedGroupKey);
+            if (index >= 0) {
+                int first = libraryGroupList.getFirstVisiblePosition();
+                int last = libraryGroupList.getLastVisiblePosition();
+                if (libraryGroupList.getChildCount() == 0
+                        || index < first || index > last) {
+                    libraryGroupList.setSelection(index);
+                }
+            }
+        }
+        updateLibraryModeTabs();
+    }
+
+    private void updateLibraryPaneHeader() {
+        if (libraryPaneTitle == null || libraryPaneSubtitle == null) {
+            return;
+        }
+        if (LIBRARY_ALL_KEY.equals(selectedGroupKey)) {
+            libraryPaneTitle.setText("全部歌曲");
+            libraryPaneSubtitle.setText("全部 · " + visibleTracks.size() + " 首");
+            return;
+        }
+        TrackGroup group = findTrackGroup(selectedGroupKey);
+        if (group == null) {
+            libraryPaneTitle.setText("全部歌曲");
+            libraryPaneSubtitle.setText("全部 · " + visibleTracks.size() + " 首");
+            return;
+        }
+        libraryPaneTitle.setText(group.title);
+        libraryPaneSubtitle.setText(libraryModeLabel(libraryMode)
+                + " · " + group.tracks.size() + " 首");
     }
 
     private static boolean containsIgnoreCase(String value, String queryLower) {
@@ -1703,16 +2265,8 @@ public class MainActivity extends Activity {
         } else if (!searchQuery.trim().isEmpty() && shown != total) {
             listCountView.setText("筛选 " + shown + " / 共 " + total + " 首");
         } else if (!trackGroups.isEmpty()) {
-            String unit;
-            if (libraryMode == LIBRARY_MODE_ALBUM) {
-                unit = "专辑";
-            } else if (libraryMode == LIBRARY_MODE_ARTIST) {
-                unit = "歌手";
-            } else {
-                unit = "目录";
-            }
             listCountView.setText("共 " + total + " 首 · "
-                    + trackGroups.size() + " 个" + unit);
+                    + trackGroups.size() + " 个" + libraryModeLabel(libraryMode));
         } else {
             listCountView.setText("共 " + total + " 首");
         }
@@ -1739,6 +2293,8 @@ public class MainActivity extends Activity {
             }
         } else if (visibleTracks.isEmpty()) {
             emptyView.setText("没有找到匹配的歌曲\n换个关键词试试");
+        } else if (libraryRows.isEmpty()) {
+            emptyView.setText("当前分类暂无歌曲\n请选择其他分类");
         } else {
             emptyView.setText("");
         }
@@ -1761,6 +2317,27 @@ public class MainActivity extends Activity {
         if (track == null) {
             return;
         }
+        List<LocalSource.Track> source = group != null && !group.tracks.isEmpty()
+                ? group.tracks : visibleTracks;
+        playLocalTracks(source, track);
+    }
+
+    private void onPlayAllClicked() {
+        TrackGroup group = LIBRARY_ALL_KEY.equals(selectedGroupKey)
+                ? null : findTrackGroup(selectedGroupKey);
+        List<LocalSource.Track> source = group != null && !group.tracks.isEmpty()
+                ? group.tracks : visibleTracks;
+        if (source.isEmpty()) {
+            return;
+        }
+        playLocalTracks(source, source.get(0));
+    }
+
+    private void playLocalTracks(List<LocalSource.Track> source,
+                                 LocalSource.Track startTrack) {
+        if (startTrack == null) {
+            return;
+        }
         if (!hasStoragePermission()) {
             requestStoragePermission(true);
             return;
@@ -1769,20 +2346,21 @@ public class MainActivity extends Activity {
             return;
         }
         List<String> queuePaths = new ArrayList<>();
-        if (group != null && !group.tracks.isEmpty()) {
-            for (LocalSource.Track item : group.tracks) {
+        if (source != null) {
+            for (LocalSource.Track item : source) {
                 if (item != null && item.path != null) {
                     queuePaths.add(item.path);
                 }
             }
-        } else if (track.path != null) {
-            queuePaths.add(track.path);
+        }
+        if (queuePaths.isEmpty() && startTrack.path != null) {
+            queuePaths.add(startTrack.path);
         }
         if (queuePaths.isEmpty()) {
             return;
         }
         service.setActiveSource(SourceType.LOCAL, false);
-        service.playLocalQueue(queuePaths, track.path);
+        service.playLocalQueue(queuePaths, startTrack.path);
     }
 
     private boolean hasStoragePermission() {
@@ -1847,7 +2425,6 @@ public class MainActivity extends Activity {
         final String key;
         final String title;
         final List<LocalSource.Track> tracks = new ArrayList<>();
-        boolean collapsed;
 
         TrackGroup(String key, String title) {
             this.key = key;
@@ -1856,27 +2433,68 @@ public class MainActivity extends Activity {
     }
 
     private static final class LibraryRow {
-        static final int TYPE_GROUP = 0;
-        static final int TYPE_TRACK = 1;
-
-        final int type;
         final TrackGroup group;
         final LocalSource.Track track;
         final int ordinal;
 
-        private LibraryRow(int type, TrackGroup group, LocalSource.Track track, int ordinal) {
-            this.type = type;
+        LibraryRow(TrackGroup group, LocalSource.Track track, int ordinal) {
             this.group = group;
             this.track = track;
             this.ordinal = ordinal;
         }
+    }
 
-        static LibraryRow group(TrackGroup group) {
-            return new LibraryRow(TYPE_GROUP, group, null, 0);
+    private final class SidebarAdapter extends BaseAdapter {
+        private List<TrackGroup> groups = new ArrayList<>();
+
+        void setGroups(List<TrackGroup> value) {
+            groups = value != null ? new ArrayList<>(value) : new ArrayList<TrackGroup>();
+            notifyDataSetChanged();
         }
 
-        static LibraryRow track(TrackGroup group, LocalSource.Track track, int ordinal) {
-            return new LibraryRow(TYPE_TRACK, group, track, ordinal);
+        @Override
+        public int getCount() {
+            return groups.size();
+        }
+
+        @Override
+        public Object getItem(int position) {
+            return groups.get(position);
+        }
+
+        @Override
+        public long getItemId(int position) {
+            return position;
+        }
+
+        @Override
+        public View getView(int position, View convertView, ViewGroup parent) {
+            LibraryGroupRowView row;
+            if (convertView instanceof LibraryGroupRowView) {
+                row = (LibraryGroupRowView) convertView;
+            } else {
+                row = new LibraryGroupRowView(MainActivity.this);
+                row.setLayoutParams(LibraryGroupRowView.createListParams(MainActivity.this));
+            }
+            final TrackGroup group = groups.get(position);
+            int kind;
+            if (libraryMode == LIBRARY_MODE_ALBUM) {
+                kind = LibraryGroupRowView.KIND_ALBUM;
+            } else if (libraryMode == LIBRARY_MODE_ARTIST) {
+                kind = LibraryGroupRowView.KIND_ARTIST;
+            } else {
+                kind = LibraryGroupRowView.KIND_FOLDER;
+            }
+            boolean selected = selectedGroupKey != null
+                    && selectedGroupKey.equals(group.key);
+            row.bind(group.title, group.tracks.size(), selected, kind, position,
+                    new View.OnClickListener() {
+                        @Override
+                        public void onClick(View v) {
+                            selectLibraryGroup(group.key);
+                        }
+                    });
+            return row;
         }
     }
 
@@ -1916,37 +2534,8 @@ public class MainActivity extends Activity {
         }
 
         @Override
-        public int getViewTypeCount() {
-            return 2;
-        }
-
-        @Override
-        public int getItemViewType(int position) {
-            return rows.get(position).type;
-        }
-
-        @Override
         public View getView(int position, View convertView, ViewGroup parent) {
             final LibraryRow item = rows.get(position);
-            if (item.type == LibraryRow.TYPE_GROUP) {
-                GroupHeaderView header;
-                if (convertView instanceof GroupHeaderView) {
-                    header = (GroupHeaderView) convertView;
-                } else {
-                    header = new GroupHeaderView(MainActivity.this);
-                    header.setLayoutParams(GroupHeaderView.createListParams(MainActivity.this));
-                }
-                final TrackGroup group = item.group;
-                header.bind(group.title, group.tracks.size(), !group.collapsed,
-                        new View.OnClickListener() {
-                            @Override
-                            public void onClick(View v) {
-                                toggleGroup(group);
-                            }
-                        });
-                return header;
-            }
-
             TrackRowView row;
             if (convertView instanceof TrackRowView) {
                 row = (TrackRowView) convertView;

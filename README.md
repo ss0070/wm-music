@@ -2,7 +2,7 @@
 
 > **专为威马 EX5 车机打造** · 适配威马 EX5 原车主机（CQ1301，Android 6.0.1 / API 23），深度整合原车蓝牙音乐、原车 FM/AM 收音机、氢桌面与 EX5 仪表盘。
 
-WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23）的音乐桥接与播放器应用，包名 `cn.ss0070`，应用名「车载音乐」，当前版本 **v5.0**。
+WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23）的音乐桥接与播放器应用，包名 `cn.ss0070`，应用名「车载音乐」，当前版本 **v1.1**。
 
 项目将威马 EX5 原车蓝牙音乐、本地音乐、原车本地广播统一到一个现代化播放器界面中，并通过 MediaSession、前台通知、原车 IVI 播放服务、氢桌面 `MediaControlNotify` 通道以及 EX5 仪表盘（Display 1）卡片，实现车机桌面组件显示、蓝牙音源切换、播放控制和仪表盘展示。
 
@@ -15,6 +15,12 @@ WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23
   <img src="res/mipmap-xxxhdpi/ic_bluetooth_switch.png" width="128" alt="蓝牙音乐快捷入口图标">
 </p>
 <p align="center"><em>左：WM-Music 主图标；右：蓝牙音乐快捷入口图标（统一 Midnight Glass 深色玻璃与蓝青辉光风格）</em></p>
+
+<p align="center">
+  <img src="docs/screenshots/library-sidebar.png" width="300" alt="本地媒体库左侧分类栏">
+  <img src="docs/screenshots/library-collapsed.png" width="300" alt="分类栏收起为窄侧栏">
+</p>
+<p align="center"><em>左：本地媒体库左侧可收起分类栏（目录 / 歌手 / 专辑模式，右侧仅显示当前分组歌曲）；右：分类栏收起为窄侧栏，歌曲按曲目序号排列</em></p>
 
 <p align="center">
   <img src="docs/screenshots/radio-portrait.png" width="300" alt="车载音乐本地广播界面">
@@ -41,7 +47,8 @@ WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23
   - 支持 LRC 时间标签（含多时间标签）、纯文本歌词兜底，当前行高亮居中滚动、相邻行渐隐；无歌词时显示占位提示。
   - 竖屏封面与歌词共用展示区：点击专辑封面显示歌词，点击歌词返回封面；歌词面板位于歌曲标题上方，不遮挡标题、进度条和播放控制，并使用更大字号充分利用空间。
   - 横屏保留独立歌词卡片。
-- **本地播放列表**：支持按目录、专辑、歌手切换分组视图，分组可展开/收起；点击歌曲时以当前分组作为播放队列（上一曲/下一曲、播放完成自动切歌均在该分组内循环），并支持按歌曲名/歌手/专辑/目录搜索过滤、当前播放行高亮和播放动画指示。
+- **本地播放列表**：采用左侧可收起分类栏 + 右侧歌曲列表布局。左侧在「目录 / 歌手 / 专辑」之间切换分组（包含「全部歌曲」），右侧仅显示当前选中分组的歌曲与「播放全部」按钮；点击分类栏右侧把手可收起为窄侧栏，仅保留模式切换按钮，点击窄侧栏顶部 `›` 可重新展开。点击歌曲时以当前分组作为播放队列（上一曲/下一曲、播放完成自动切歌均在该分组内循环），并支持按歌曲名/歌手/专辑/目录搜索过滤（搜索时自动展示全部匹配歌曲）、当前播放行高亮和播放动画指示；分类模式、选中分组与分类栏收起状态均持久化保存，重启后自动恢复。
+- **按歌曲序号排序**：歌曲优先按文件名数字前缀（如 `012 - Everflow.flac`）排序，无前缀时回退读取 FLAC `TRACKNUMBER`、ID3 `TRCK` 标签或 MediaStore `TRACK` 列；无序号歌曲排在有序号歌曲之后并按标题排序。目录、歌手、专辑分组内以及「全部歌曲」「播放全部」队列均按此顺序排列。
 
 ### 音源
 
@@ -63,7 +70,8 @@ WM-Music 是面向**威马 EX5** 车机（CQ1301 主机，Android 6.0.1，API 23
 
 - 基于系统 `MediaPlayer` 和音频焦点管理实现本地播放。
 - 扫描 MediaStore、外置存储以及车机常见 USB 挂载路径，最多扫描 3000 个音频文件。
-- **媒体库记忆**：首次扫描完成后将曲目元数据、文件大小与修改时间持久化到应用私有目录 `local_library_cache.tsv`；后续启动直接加载缓存，无需重新递归扫描。手动刷新时对文件大小和修改时间未变化的歌曲复用缓存元数据，显著加快增量扫描。
+- **媒体库记忆**：首次扫描完成后将曲目元数据（含曲目序号）、文件大小与修改时间持久化到应用私有目录 `local_library_cache.tsv`；后续启动直接加载缓存，无需重新递归扫描。缓存格式向后兼容旧版缓存，加载时会重新按文件名补全曲目序号。手动刷新时对文件大小和修改时间未变化的歌曲复用缓存元数据，显著加快增量扫描。
+- **曲目序号提取**：优先级为文件名数字前缀 → 内嵌 FLAC `VORBIS_COMMENT` / ID3 `TRCK` 标签 → MediaStore 轨道号；由于部分 FLAC 文件的曲目号标签重复或不准确，文件名前缀作为首选。
 - 支持格式：`mp3`、`flac`、`wav`、`m4a`、`aac`、`ogg`、`oga`、`opus`。
 - 读取音频元数据与内嵌封面（含 FLAC、ID3 封面解析），自动匹配同目录同名 `.lrc` 歌词文件。
 - 播放进度 500ms 刷新，支持通知栏、MediaSession、界面三端控制。
@@ -119,14 +127,14 @@ BridgeService（前台服务 + MediaSession + 通知）
 ├── res/                         # 应用图标（Midnight Glass 主图标与蓝青蓝牙快捷入口图标）
 └── src/
     ├── cn/ss0070/
-    │   ├── MainActivity.java        # 主界面、横竖屏、搜索、分组媒体库、播放控制、歌词面板
+    │   ├── MainActivity.java        # 主界面、横竖屏、搜索、左侧分类栏媒体库、播放控制、歌词面板
     │   ├── BootReceiver.java        # 开机广播：后台启动前台服务（不弹出界面）
     │   ├── BridgeService.java       # 前台服务、MediaSession、通知、绑定接口
     │   ├── SourceManager.java       # 音源管理与音频焦点
     │   ├── SteeringWheelKeys.java   # 原车 Service.Input 方向盘按键监听
     │   ├── BluetoothSource.java     # 蓝牙音源桥接（原车服务/Binder）
     │   ├── OemPlayerClient.java     # 原车 IPlayerService 访问封装
-    │   ├── LocalSource.java         # 本地扫描、媒体库缓存、播放队列、封面与歌词读取
+    │   ├── LocalSource.java         # 本地扫描、媒体库缓存、曲目序号解析、播放队列、封面与歌词读取
     │   ├── RadioSource.java         # 本地广播音源
     │   ├── RadioClient.java         # 原车 ILocalRadio Binder 客户端
     │   ├── RadioDirectory.java      # 内置电台目录加载与频率台名匹配
@@ -138,7 +146,7 @@ BridgeService（前台服务 + MediaSession + 通知）
     │   ├── BluetoothSwitchActivity.java # 蓝牙快捷入口
     │   ├── MediaSource.java / NowPlaying.java / SourceType.java
     │   └── Ui.java / LyricsView.java / CoverArtView.java / ArtworkLoader.java
-    │       / SeekControlView.java / TrackRowView.java / GroupHeaderView.java / EqualizerView.java
+    │       / SeekControlView.java / TrackRowView.java / LibraryGroupRowView.java / EqualizerView.java
     │       / SourceTabView.java / BackdropView.java / IconView.java
     ├── com/ivi/musicplayer/         # 原车播放服务 Binder 数据类
     └── com/wm/msdcomsdk/            # 仪表盘多屏服务 AIDL 协议类（ICSAidlInterface 等）
@@ -206,7 +214,7 @@ adb install -r BtAutoSwitch.apk
 3. 顶部标签可切换蓝牙音乐 / 本地音乐 / 本地广播。
 4. 点击右上角旋转按钮循环切换 `自动旋转 → 横屏 → 竖屏`。
 5. 竖屏点击专辑封面可切换显示歌词，点击歌词返回封面。
-6. 在本地播放列表可在「目录 / 专辑 / 歌手」之间切换分组，点击分组标题展开或收起；搜索框支持按歌名、歌手、专辑或目录过滤，点击歌曲即可播放并更新当前分组播放队列。
+6. 本地音乐列表左侧为可收起分类栏：在「目录 / 歌手 / 专辑」之间切换分组模式，点选分组后右侧只显示该分组歌曲，点「播放全部」按当前顺序播放整个分组；点击分类栏右侧把手可收起为窄侧栏，点击窄侧栏顶部 `›` 可重新展开。搜索框支持按歌名、歌手、专辑或目录过滤，搜索时自动展示全部歌曲中的匹配项；分组内歌曲按曲目序号排列，点击歌曲即可播放并更新当前分组播放队列。
 7. 桌面上的「蓝牙音乐」图标可一键触发蓝牙音源切换，无需打开主界面。
 8. 安装氢桌面（`com.mcar.auto`）后，应用会通过 `MediaControlNotify` 向其同步播放信息、封面和歌词。
 9. 播放本地音乐、蓝牙音乐或广播时，车辆仪表盘（Display 1）会显示对应的播放卡片；本地音乐播放时方向盘媒体按键可控制上一曲、播放暂停和下一曲。

@@ -22,6 +22,12 @@ final class IconView extends View {
     static final int NOTE = 11;
     static final int CHEVRON_DOWN = 12;
     static final int CHEVRON_UP = 13;
+    static final int FOLDER = 14;
+    static final int ARTIST = 15;
+    static final int ALBUM = 16;
+    static final int GRID = 17;
+    static final int CHEVRON_LEFT = 18;
+    static final int CHEVRON_RIGHT = 19;
 
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
@@ -110,6 +116,24 @@ final class IconView extends View {
                 break;
             case CHEVRON_UP:
                 drawChevron(canvas, true);
+                break;
+            case CHEVRON_LEFT:
+                drawChevronHorizontal(canvas, false);
+                break;
+            case CHEVRON_RIGHT:
+                drawChevronHorizontal(canvas, true);
+                break;
+            case FOLDER:
+                drawFolder(canvas);
+                break;
+            case ARTIST:
+                drawArtist(canvas);
+                break;
+            case ALBUM:
+                drawAlbum(canvas);
+                break;
+            case GRID:
+                drawGrid(canvas);
                 break;
             default:
                 break;
@@ -255,5 +279,63 @@ final class IconView extends View {
         float bottom = up ? 0.36f : 0.64f;
         canvas.drawLine(0.22f, top, 0.50f, bottom, paint);
         canvas.drawLine(0.78f, top, 0.50f, bottom, paint);
+    }
+
+    private void drawChevronHorizontal(Canvas canvas, boolean right) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(0.11f);
+        float left = right ? 0.38f : 0.62f;
+        float tip = right ? 0.62f : 0.38f;
+        canvas.drawLine(left, 0.20f, tip, 0.50f, paint);
+        canvas.drawLine(left, 0.80f, tip, 0.50f, paint);
+    }
+
+    private void drawFolder(Canvas canvas) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(0.085f);
+        path.reset();
+        path.moveTo(0.13f, 0.30f);
+        path.quadTo(0.13f, 0.21f, 0.22f, 0.21f);
+        path.lineTo(0.38f, 0.21f);
+        path.lineTo(0.47f, 0.30f);
+        path.lineTo(0.78f, 0.30f);
+        path.quadTo(0.87f, 0.30f, 0.87f, 0.39f);
+        path.lineTo(0.87f, 0.70f);
+        path.quadTo(0.87f, 0.80f, 0.78f, 0.80f);
+        path.lineTo(0.22f, 0.80f);
+        path.quadTo(0.13f, 0.80f, 0.13f, 0.70f);
+        path.close();
+        canvas.drawPath(path, paint);
+    }
+
+    private void drawArtist(Canvas canvas) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(0.085f);
+        rect.set(0.354f, 0.125f, 0.646f, 0.604f);
+        canvas.drawRoundRect(rect, 0.145f, 0.145f, paint);
+        rect.set(0.229f, 0.229f, 0.771f, 0.771f);
+        canvas.drawArc(rect, 0f, 180f, false, paint);
+        canvas.drawLine(0.50f, 0.75f, 0.50f, 0.875f, paint);
+        canvas.drawLine(0.367f, 0.875f, 0.633f, 0.875f, paint);
+    }
+
+    private void drawAlbum(Canvas canvas) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(0.085f);
+        canvas.drawCircle(0.50f, 0.50f, 0.375f, paint);
+        canvas.drawCircle(0.50f, 0.50f, 0.108f, paint);
+    }
+
+    private void drawGrid(Canvas canvas) {
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(0.085f);
+        rect.set(0.146f, 0.146f, 0.437f, 0.437f);
+        canvas.drawRoundRect(rect, 0.071f, 0.071f, paint);
+        rect.set(0.563f, 0.146f, 0.854f, 0.437f);
+        canvas.drawRoundRect(rect, 0.071f, 0.071f, paint);
+        rect.set(0.146f, 0.563f, 0.437f, 0.854f);
+        canvas.drawRoundRect(rect, 0.071f, 0.071f, paint);
+        rect.set(0.563f, 0.563f, 0.854f, 0.854f);
+        canvas.drawRoundRect(rect, 0.071f, 0.071f, paint);
     }
 }

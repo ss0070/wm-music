@@ -179,7 +179,7 @@ final class ArtworkLoader {
             connection.setConnectTimeout(7000);
             connection.setReadTimeout(12000);
             connection.setInstanceFollowRedirects(true);
-            connection.setRequestProperty("User-Agent", "cn.ss0070.MusicBridge/5.0");
+            connection.setRequestProperty("User-Agent", "cn.ss0070.MusicBridge/1.1");
             int code = connection.getResponseCode();
             if (code < 200 || code >= 300) {
                 return null;

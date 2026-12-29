@@ -56,7 +56,8 @@ public final class LocalSource implements MediaSource {
     private static final int MAX_ARTWORK_BYTES = 8 * 1024 * 1024;
     private static final int ARTWORK_SIZE = 400;
     private static final String LIBRARY_CACHE_FILE = "local_library_cache.tsv";
-    private static final String LIBRARY_CACHE_HEADER = "WM-MUSIC-LIBRARY-1";
+    private static final String LIBRARY_CACHE_HEADER = "WM-MUSIC-LIBRARY-2";
+    private static final String LEGACY_LIBRARY_CACHE_HEADER = "WM-MUSIC-LIBRARY-1";
 
     public static final class Track {
         public final String path;
@@ -68,14 +69,11 @@ public final class LocalSource implements MediaSource {
         public final long fileSize;
         public final long lastModified;
         public final String folder;
+        public final int trackNumber;
 
         Track(String path, String title, String artist, String album,
-              String mediaId, long durationMs) {
-            this(path, title, artist, album, mediaId, durationMs, 0L, 0L);
-        }
-
-        Track(String path, String title, String artist, String album,
-              String mediaId, long durationMs, long fileSize, long lastModified) {
+              String mediaId, long durationMs, long fileSize, long lastModified,
+              int trackNumber) {
             this.path = path != null ? path : "";
             this.title = title != null ? title : "";
             this.artist = artist != null ? artist : "";
@@ -84,8 +82,25 @@ public final class LocalSource implements MediaSource {
             this.durationMs = durationMs;
             this.fileSize = fileSize;
             this.lastModified = lastModified;
+            this.trackNumber = Math.max(0, trackNumber);
             String parent = new File(this.path).getParent();
             this.folder = parent != null ? parent : "";
+        }
+
+        public static int compareOrder(Track a, Track b) {
+            boolean numberedA = a.trackNumber > 0;
+            boolean numberedB = b.trackNumber > 0;
+            if (numberedA && numberedB && a.trackNumber != b.trackNumber) {
+                return a.trackNumber < b.trackNumber ? -1 : 1;
+            }
+            if (numberedA != numberedB) {
+                return numberedA ? -1 : 1;
+            }
+            int result = a.title.compareToIgnoreCase(b.title);
+            if (result != 0) {
+                return result;
+            }
+            return a.path.compareToIgnoreCase(b.path);
         }
 
         public String folderLabel() {
@@ -679,7 +694,8 @@ public final class LocalSource implements MediaSource {
                     MediaStore.Audio.Media.TITLE,
                     MediaStore.Audio.Media.ARTIST,
                     MediaStore.Audio.Media.ALBUM,
-                    MediaStore.Audio.Media.DURATION
+                    MediaStore.Audio.Media.DURATION,
+                    MediaStore.Audio.Media.TRACK
             };
             cursor = context.getContentResolver().query(
                     uri, projection,
@@ -694,6 +710,7 @@ public final class LocalSource implements MediaSource {
             int artistIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ARTIST);
             int albumIdx = cursor.getColumnIndex(MediaStore.Audio.Media.ALBUM);
             int durationIdx = cursor.getColumnIndex(MediaStore.Audio.Media.DURATION);
+            int trackIdx = cursor.getColumnIndex(MediaStore.Audio.Media.TRACK);
             while (cursor.moveToNext()) {
                 String path = dataIdx >= 0 ? cursor.getString(dataIdx) : null;
                 if (path == null || path.length() == 0 || byPath.containsKey(path)) {
@@ -716,8 +733,13 @@ public final class LocalSource implements MediaSource {
                 if (duration < 0) {
                     duration = 0;
                 }
+                int trackNumber = parseTrackNumberFromName(file.getName());
+                if (trackNumber <= 0 && trackIdx >= 0) {
+                    trackNumber = cursor.getInt(trackIdx);
+                }
                 byPath.put(path, new Track(path, title, artist, album,
-                        "local:" + path, duration, file.length(), file.lastModified()));
+                        "local:" + path, duration, file.length(), file.lastModified(),
+                        trackNumber));
             }
         } catch (Throwable t) {
             Log.w(TAG, "MediaStore audio query failed", t);
@@ -819,18 +841,288 @@ public final class LocalSource implements MediaSource {
             }
         }
         return new Track(path, title, artist, album, "local:" + path, duration,
-                file.length(), file.lastModified());
+                file.length(), file.lastModified(), readTrackNumberFromFile(file));
+    }
+
+    private static int readTrackNumberFromFile(File file) {
+        int trackNumber = parseTrackNumberFromName(file.getName());
+        if (trackNumber > 0) {
+            return trackNumber;
+        }
+        String path = file.getAbsolutePath();
+        String lower = path.toLowerCase(Locale.US);
+        if (lower.endsWith(".flac")) {
+            return extractFlacTrackNumber(path);
+        }
+        if (lower.endsWith(".mp3")) {
+            return extractId3TrackNumber(path);
+        }
+        return 0;
+    }
+
+    private static int parseTrackNumberFromName(String name) {
+        if (name == null) {
+            return 0;
+        }
+        String base = name;
+        int dot = base.lastIndexOf('.');
+        if (dot > 0) {
+            base = base.substring(0, dot);
+        }
+        int len = base.length();
+        int i = 0;
+        while (i < len && base.charAt(i) == ' ') {
+            i++;
+        }
+        int start = i;
+        int value = 0;
+        while (i < len && i - start < 3) {
+            char c = base.charAt(i);
+            if (c < '0' || c > '9') {
+                break;
+            }
+            value = value * 10 + (c - '0');
+            i++;
+        }
+        if (i == start) {
+            return 0;
+        }
+        if (i < len) {
+            char next = base.charAt(i);
+            if (next >= '0' && next <= '9') {
+                return 0;
+            }
+            boolean separated = next == ' ' || next == '-' || next == '_'
+                    || next == '.' || next == '、' || next == ')' || next == ']';
+            if (!separated) {
+                return 0;
+            }
+        }
+        return value;
+    }
+
+    private static int extractFlacTrackNumber(String path) {
+        RandomAccessFile raf = null;
+        try {
+            raf = new RandomAccessFile(path, "r");
+            byte[] magic = new byte[4];
+            if (raf.read(magic) != 4 || magic[0] != 'f' || magic[1] != 'L'
+                    || magic[2] != 'a' || magic[3] != 'C') {
+                return 0;
+            }
+            while (true) {
+                int b0 = raf.read();
+                int b1 = raf.read();
+                int b2 = raf.read();
+                int b3 = raf.read();
+                if ((b0 | b1 | b2 | b3) < 0) {
+                    return 0;
+                }
+                boolean last = (b0 & 0x80) != 0;
+                int type = b0 & 0x7F;
+                int length = (b1 << 16) | (b2 << 8) | b3;
+                if (type == 4) {
+                    if (length > 0 && length <= 1024 * 1024) {
+                        byte[] block = new byte[length];
+                        raf.readFully(block);
+                        return parseVorbisTrackNumber(block);
+                    }
+                    return 0;
+                }
+                skipFully(raf, length);
+                if (last) {
+                    return 0;
+                }
+            }
+        } catch (Throwable t) {
+            Log.d(TAG, "FLAC track number read failed: " + path);
+            return 0;
+        } finally {
+            closeQuietly(raf);
+        }
+    }
+
+    private static int parseVorbisTrackNumber(byte[] block) {
+        try {
+            if (block == null || block.length < 8) {
+                return 0;
+            }
+            int pos = 0;
+            int vendorLen = readIntLE(block, pos);
+            pos += 4;
+            if (vendorLen < 0 || pos + vendorLen + 4 > block.length) {
+                return 0;
+            }
+            pos += vendorLen;
+            int count = readIntLE(block, pos);
+            pos += 4;
+            for (int i = 0; i < count; i++) {
+                if (pos + 4 > block.length) {
+                    return 0;
+                }
+                int len = readIntLE(block, pos);
+                pos += 4;
+                if (len < 0 || pos + len > block.length) {
+                    return 0;
+                }
+                int eq = -1;
+                for (int j = pos; j < pos + len; j++) {
+                    if (block[j] == '=') {
+                        eq = j;
+                        break;
+                    }
+                }
+                if (eq > pos) {
+                    String key = new String(block, pos, eq - pos,
+                            Charset.forName("UTF-8")).trim();
+                    if ("TRACKNUMBER".equalsIgnoreCase(key)) {
+                        String value = new String(block, eq + 1, pos + len - eq - 1,
+                                Charset.forName("UTF-8"));
+                        int number = parseLeadingNumber(value);
+                        if (number > 0) {
+                            return number;
+                        }
+                    }
+                }
+                pos += len;
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private static int extractId3TrackNumber(String path) {
+        RandomAccessFile raf = null;
+        try {
+            raf = new RandomAccessFile(path, "r");
+            byte[] header = new byte[10];
+            raf.readFully(header);
+            if (header[0] != 'I' || header[1] != 'D' || header[2] != '3') {
+                return 0;
+            }
+            int version = header[3] & 0xFF;
+            if (version < 2 || version > 4) {
+                return 0;
+            }
+            int tagSize = ((header[6] & 0x7F) << 21)
+                    | ((header[7] & 0x7F) << 14)
+                    | ((header[8] & 0x7F) << 7)
+                    | (header[9] & 0x7F);
+            if (tagSize <= 0 || tagSize > 16 * 1024 * 1024) {
+                return 0;
+            }
+            byte[] tag = new byte[tagSize];
+            raf.readFully(tag);
+            int pos = 0;
+            while (pos < tag.length) {
+                if (version == 2) {
+                    if (pos + 6 > tag.length || tag[pos] == 0) {
+                        break;
+                    }
+                    String id = ascii(tag, pos, 3);
+                    int size = ((tag[pos + 3] & 0xFF) << 16)
+                            | ((tag[pos + 4] & 0xFF) << 8)
+                            | (tag[pos + 5] & 0xFF);
+                    if (size <= 0 || pos + 6 + size > tag.length) {
+                        break;
+                    }
+                    if ("TRK".equals(id)) {
+                        int number = parseId3TextNumber(tag, pos + 6, size);
+                        if (number > 0) {
+                            return number;
+                        }
+                    }
+                    pos += 6 + size;
+                } else {
+                    if (pos + 10 > tag.length || tag[pos] == 0) {
+                        break;
+                    }
+                    String id = ascii(tag, pos, 4);
+                    int size = version == 4
+                            ? readSynchsafe(tag, pos + 4)
+                            : readIntBE(tag, pos + 4);
+                    if (size <= 0 || pos + 10 + size > tag.length) {
+                        break;
+                    }
+                    if ("TRCK".equals(id)) {
+                        int number = parseId3TextNumber(tag, pos + 10, size);
+                        if (number > 0) {
+                            return number;
+                        }
+                    }
+                    pos += 10 + size;
+                }
+            }
+        } catch (Throwable t) {
+            Log.d(TAG, "ID3 track number read failed: " + path);
+        } finally {
+            closeQuietly(raf);
+        }
+        return 0;
+    }
+
+    private static int parseId3TextNumber(byte[] data, int off, int len) {
+        try {
+            if (len <= 1) {
+                return 0;
+            }
+            int encoding = data[off] & 0xFF;
+            int start = off + 1;
+            int count = off + len - start;
+            String text;
+            if (encoding == 2) {
+                text = new String(data, start, count, Charset.forName("UTF-16BE"));
+            } else if (encoding == 1) {
+                text = new String(data, start, count, Charset.forName("UTF-16"));
+            } else if (encoding == 3) {
+                text = new String(data, start, count, Charset.forName("UTF-8"));
+            } else {
+                text = new String(data, start, count, Charset.forName("ISO-8859-1"));
+            }
+            return parseLeadingNumber(text);
+        } catch (Throwable t) {
+            return 0;
+        }
+    }
+
+    private static int parseLeadingNumber(String value) {
+        if (value == null) {
+            return 0;
+        }
+        int len = value.length();
+        int i = 0;
+        while (i < len && value.charAt(i) == ' ') {
+            i++;
+        }
+        int start = i;
+        int number = 0;
+        while (i < len && i - start < 4) {
+            char c = value.charAt(i);
+            if (c < '0' || c > '9') {
+                break;
+            }
+            number = number * 10 + (c - '0');
+            i++;
+        }
+        return i > start ? number : 0;
+    }
+
+    private static int readIntLE(byte[] data, int off) {
+        return (data[off] & 0xFF)
+                | ((data[off + 1] & 0xFF) << 8)
+                | ((data[off + 2] & 0xFF) << 16)
+                | ((data[off + 3] & 0xFF) << 24);
     }
 
     private static void sortTracks(List<Track> list) {
         Collections.sort(list, new Comparator<Track>() {
             @Override
             public int compare(Track a, Track b) {
-                int result = a.title.compareToIgnoreCase(b.title);
+                int result = a.folder.compareToIgnoreCase(b.folder);
                 if (result != 0) {
                     return result;
                 }
-                return a.path.compareToIgnoreCase(b.path);
+                return Track.compareOrder(a, b);
             }
         });
     }
@@ -846,7 +1138,12 @@ public final class LocalSource implements MediaSource {
             reader = new BufferedReader(new InputStreamReader(
                     new FileInputStream(file), Charset.forName("UTF-8")));
             String header = reader.readLine();
-            if (header == null || !LIBRARY_CACHE_HEADER.equals(header.trim())) {
+            if (header == null) {
+                return;
+            }
+            String trimmedHeader = header.trim();
+            if (!LIBRARY_CACHE_HEADER.equals(trimmedHeader)
+                    && !LEGACY_LIBRARY_CACHE_HEADER.equals(trimmedHeader)) {
                 Log.w(TAG, "Local library cache header mismatch");
                 return;
             }
@@ -871,8 +1168,12 @@ public final class LocalSource implements MediaSource {
                     long duration = Long.parseLong(parts[5]);
                     long size = Long.parseLong(parts[6]);
                     long modified = Long.parseLong(parts[7]);
+                    int trackNumber = parseTrackNumberFromName(new File(path).getName());
+                    if (trackNumber <= 0 && parts.length >= 9) {
+                        trackNumber = Integer.parseInt(parts[8]);
+                    }
                     loaded.add(new Track(path, title, artist, album, mediaId,
-                            Math.max(0, duration), size, modified));
+                            Math.max(0, duration), size, modified, trackNumber));
                 } catch (Throwable t) {
                     Log.d(TAG, "Skip malformed library cache row");
                 }
@@ -926,6 +1227,8 @@ public final class LocalSource implements MediaSource {
                     writer.write(Long.toString(track.fileSize));
                     writer.write('\t');
                     writer.write(Long.toString(track.lastModified));
+                    writer.write('\t');
+                    writer.write(Integer.toString(track.trackNumber));
                     writer.newLine();
                 }
             }
